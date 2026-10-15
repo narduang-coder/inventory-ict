@@ -269,12 +269,12 @@ if (isset($_GET['export']) && $page === 'issuance') {
         if ($exportType === 'pdf') {
             header('Content-Type: text/html; charset=utf-8');
             header('Content-Disposition: inline; filename=' . $filename . '.pdf');
-            echo '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Issuance Export</title><style>@page{size:A4 portrait;margin:12mm}body{font-family:"Phetsarath OT","Noto Sans Lao",Arial,sans-serif;margin:0;color:#111}.letterhead{text-align:center;font-weight:bold;font-size:14px;line-height:1.7}.logo{text-align:center;margin:8px 0}.logo img{height:58px;max-width:90px;object-fit:contain}.org{text-align:center;font-weight:bold;margin:6px 0}.title{text-align:center;font-size:18px;font-weight:bold;line-height:1.7;margin:16px 0}.title small{font-size:13px}.meta{display:flex;justify-content:space-between;margin:12px 0;font-size:12px}table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:11px}th,td{border:1px solid #111;padding:7px 5px;text-align:left;vertical-align:middle;overflow-wrap:anywhere}th{text-align:center;font-weight:bold;background:#f3f4f6}.center{text-align:center}.signature{height:42px}.signoff{display:flex;justify-content:space-around;margin-top:48px;text-align:center;font-size:12px}.print-actions{margin:0 0 14px;text-align:right}.print-actions button{padding:8px 14px}@media print{.print-actions{display:none}body{print-color-adjust:exact;-webkit-print-color-adjust:exact}thead{display:table-header-group}tr{break-inside:avoid}}</style></head><body>';
+            echo '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Issuance Export</title><style>@page{size:A4 portrait;margin:12mm}body{font-family:"Phetsarath OT","Noto Sans Lao",Arial,sans-serif;margin:0;color:#111}.letterhead{text-align:center;font-weight:bold;font-size:14px;line-height:1.7}.logo{text-align:center;margin:8px 0}.logo img{height:58px;max-width:90px;object-fit:contain}.org{text-align:center;font-weight:bold;margin:6px 0}.title{text-align:center;font-size:18px;font-weight:bold;line-height:1.7;margin:16px 0}.title small{font-size:13px}.meta{display:flex;justify-content:space-between;margin:12px 0;font-size:12px}table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:10px;line-height:1.1}th,td{border:1px solid #111;padding:3px 4px;text-align:left;vertical-align:middle;overflow-wrap:anywhere}th{text-align:center;font-weight:bold;background:#f3f4f6}.center{text-align:center}.signature{height:42px}.signoff{display:flex;justify-content:space-around;margin-top:8px;text-align:center;font-size:12px;line-height:1.2;break-inside:avoid;page-break-inside:avoid}.print-actions{margin:0 0 14px;text-align:right}.print-actions button{padding:8px 14px}@media print{.print-actions{display:none}body{print-color-adjust:exact;-webkit-print-color-adjust:exact}thead{display:table-header-group}tr{break-inside:avoid}}</style></head><body>';
             echo '<div class="print-actions"><button type="button" onclick="window.print()">ພິມ / ບັນທຶກເປັນ PDF</button></div>';
             echo '<header class="letterhead">ສາທາລະນະລັດ ປະຊາທິປະໄຕ ປະຊາຊົນລາວ<br>ສັນຕິພາບ ເອກະລາດ ປະຊາທິປະໄຕ ເອກະພາບ ວັດທະນາຖາວອນ</header>';
             if ($logoHtml !== '') echo '<div class="logo">' . $logoHtml . '</div>';
             echo '<div class="org">' . $escapeExport($schoolName) . '</div>';
-            echo '<h1 class="title">ບັນຊີລາຍການອອກຈ່າຍອຸປະກອນ<br><small>Equipment Issuance List</small></h1>';
+            echo '<h1 class="title">ລາຍການເບີກຈ່າຍອຸປະກອນ<br><small>Equipment Issuance List</small></h1>';
             echo '<div class="meta"><span>ວັນທີພິມ: ' . date('d/m/Y') . '</span><span>ລວມ ' . count($reportRows) . ' ລາຍການ</span></div>';
             echo '<table><thead><tr><th style="width:6%">ລ/ດ</th><th style="width:27%">ລາຍການອຸປະກອນ</th><th style="width:17%">ຜູ້ຮັບ</th><th style="width:17%">ພະແນກ</th><th style="width:12%">ວັນທີ</th><th style="width:9%">ຈຳນວນ</th><th style="width:12%">ລາຍເຊັນ</th></tr></thead><tbody>';
             foreach ($reportRows as $reportRow) {
@@ -286,7 +286,7 @@ if (isset($_GET['export']) && $page === 'issuance') {
                 }
                 echo '</tr>';
             }
-            echo '</tbody></table><div class="signoff"><div>ຜູ້ຈ່າຍ<br><br>........................................</div><div>ຜູ້ຮັບຜິດຊອບ<br><br>........................................</div></div>';
+            echo '</tbody></table><div class="signoff"><div>ຫົວໜ້າພະແນກບໍລິຫານ-ສັງລວມ<br><br>........................................</div><div>ຜູ້ຈ່າຍ<br><br>........................................</div></div>';
             echo '<script>window.addEventListener("load",function(){window.print();});</script>';
             echo '</body></html>';
             exit;
@@ -343,17 +343,31 @@ function exportItemsToCSV($pdo) {
     
     $output = fopen('php://output', 'w');
     fwrite($output, "\xEF\xBB\xBF");
-    fputcsv($output, ['item_code', 'name', 'cate_name', 'unit', 'price_per_unit', 'quantity', 'min_quantity', 'barcode']);
+    fputcsv($output, [
+        'item_code', 'serial_number', 'name', 'category', 'brand', 'model', 'unit',
+        'price_per_unit', 'quantity', 'min_quantity', 'barcode', 'import_date',
+        'manufacturing_year', 'service_tax', 'origin', 'warranty_years', 'remark'
+    ]);
     
     $stmt = $pdo->prepare("
-        SELECT i.item_code, i.name, c.cate_name, i.unit, i.price_per_unit, i.quantity, i.min_quantity, i.barcode 
-        FROM items i 
-        LEFT JOIN category c ON i.cate_id = c.cate_id 
-        ORDER BY i.id
+         SELECT i.item_code, i.serial_number, i.name, c.cate_name, i.brand, i.model, i.unit,
+             i.price_per_unit, i.quantity, i.min_quantity, i.barcode, i.import_date,
+             i.manufacturing_year, i.service_tax, i.origin, i.warranty_years, i.remark
+         FROM items i
+         LEFT JOIN category c ON i.cate_id = c.cate_id
+         WHERE i.is_active = 1
+         ORDER BY i.id
     ");
     $stmt->execute();
     while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
-        fputcsv($output, $row);
+        $values = array_values($row);
+        foreach ($values as &$value) {
+            if (is_string($value) && preg_match('/^[\s]*[=+@-]/u', $value)) {
+                $value = "'" . $value;
+            }
+        }
+        unset($value);
+        fputcsv($output, $values);
     }
     fclose($output);
     exit();

@@ -5,6 +5,9 @@ checkRole(['admin']);
 
 $current_user_role = $_SESSION['role'] ?? 'user';
 $current_user_dept = $_SESSION['department'] ?? '';
+$isProtectedAdmin = static function (array $user): bool {
+    return !empty($user['is_superadmin']) || strcasecmp((string)($user['username'] ?? ''), 'superaddmin') === 0;
+};
 
 // ============================================================
 // ດຶງຂໍ້ມູນພະແນກທັງໝົດຈາກຖານຂໍ້ມູນ (Dynamic Departments)
@@ -75,9 +78,20 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         }
         
         // ກວດສອບສິດການແກ້ໄຂ (User ທົ່ວໄປບໍ່ສາມາດແກ້ໄຂຂ້າມພະແນກໄດ້)
-        $check_stmt = $pdo->prepare("SELECT department FROM users WHERE id = ?");
+        $check_stmt = $pdo->prepare("SELECT * FROM users WHERE id = ?");
         $check_stmt->execute([$id]);
         $target_user = $check_stmt->fetch();
+
+        if (!$target_user) {
+            if (function_exists('showAlert')) showAlert('ບໍ່ພົບຜູ້ໃຊ້ທີ່ຕ້ອງການແກ້ໄຂ', 'error');
+            echo '<script>window.location.href = "?admin=users";</script>';
+            exit();
+        }
+        if ($isProtectedAdmin($target_user)) {
+            if (function_exists('showAlert')) showAlert('ບໍ່ສາມາດແກ້ໄຂບັນຊີ Super Admin ໄດ້', 'error');
+            echo '<script>window.location.href = "?admin=users";</script>';
+            exit();
+        }
 
         if ($current_user_role !== 'admin' && ($target_user['department'] ?? '') !== $current_user_dept) {
             if (function_exists('showAlert')) showAlert('ທ່ານບໍ່ມີສິດແກ້ໄຂຜູ້ໃຊ້ນອກພະແນກຕົນເອງ', 'error');
@@ -118,11 +132,15 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         } else {
             try {
                 // ກວດສອບສິດການລຶບ[cite: 5]
-                $check_stmt = $pdo->prepare("SELECT department FROM users WHERE id = ?");
+                $check_stmt = $pdo->prepare("SELECT * FROM users WHERE id = ?");
                 $check_stmt->execute([$id]);
                 $target_user = $check_stmt->fetch();
 
-                if ($current_user_role !== 'admin' && ($target_user['department'] ?? '') !== $current_user_dept) {
+                if (!$target_user) {
+                    if (function_exists('showAlert')) showAlert('ບໍ່ພົບຜູ້ໃຊ້ທີ່ຕ້ອງການລຶບ', 'error');
+                } elseif ($isProtectedAdmin($target_user)) {
+                    if (function_exists('showAlert')) showAlert('ບໍ່ສາມາດລຶບບັນຊີ Super Admin ໄດ້', 'error');
+                } elseif ($current_user_role !== 'admin' && ($target_user['department'] ?? '') !== $current_user_dept) {
                     if (function_exists('showAlert')) showAlert('ທ່ານບໍ່ມີສິດລຶບຜູ້ໃຊ້ນອກພະແນກຕົນເອງ', 'error');
                 } else {
                     $stmt = $pdo->prepare("DELETE FROM users WHERE id = ?");
@@ -214,10 +232,13 @@ $users = $stmt->fetchAll(PDO::FETCH_ASSOC);
                                 <?php echo function_exists('formatDate') ? formatDate($user['created_at']) : $user['created_at']; ?>
                             </td>
                             <td class="py-3 px-4 text-sm text-center">
-                                <button onclick="editUser(<?php echo htmlspecialchars(json_encode($user)); ?>)" class="text-blue-600 hover:text-blue-800 mr-2 p-1">
-                                    <i class="fas fa-edit"></i>
-                                </button>
-                                <?php if ($user['id'] != ($_SESSION['user_id'] ?? 0)): ?>
+                                <?php $is_superadmin = $isProtectedAdmin($user); ?>
+                                <?php if (!$is_superadmin): ?>
+                                    <button onclick="editUser(<?php echo htmlspecialchars(json_encode($user)); ?>)" class="text-blue-600 hover:text-blue-800 mr-2 p-1">
+                                        <i class="fas fa-edit"></i>
+                                    </button>
+                                <?php endif; ?>
+                                <?php if ($user['id'] != ($_SESSION['user_id'] ?? 0) && !$is_superadmin): ?>
                                     <button onclick="deleteUser(<?php echo $user['id']; ?>, '<?php echo htmlspecialchars(addslashes($user['username'])); ?>')" class="text-red-600 hover:text-red-800 p-1">
                                         <i class="fas fa-trash"></i>
                                     </button>

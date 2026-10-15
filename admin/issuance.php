@@ -366,9 +366,7 @@ if (isset($_GET['export']) && in_array($_GET['export'] ?? '', ['csv', 'excel', '
                 <thead>
                     <tr class="bg-gray-50 text-xs text-gray-500 uppercase font-semibold border-b">
                         <th class="p-4">ລະຫັດອ້າງອີງ / ວັນທີ</th>
-                        <th class="p-4">ລະຫັດ ຊຄທ
-
-                        </th>
+                        <th class="p-4">ລະຫັດ ຊຄທ  </th>
                         <th class="p-4">ອຸປະກອນ</th>
                         <th class="p-4">ໝວດໝູ່</th>
                         <th class="p-4">SERIAL NUMBER</th>
@@ -405,7 +403,7 @@ if (isset($_GET['export']) && in_array($_GET['export'] ?? '', ['csv', 'excel', '
                                         </div>
                                     <?php else: ?>
                                         <span class="text-amber-600 text-xs font-semibold bg-amber-50 px-2 py-0.5 rounded border border-amber-200 inline-block">
-                                            ⏳ ຍັງບໍ່ທັນສ້າງ ຊຄທ
+                                         ຍັງບໍ່ທັນສ້າງ ຊຄທ
 
                                         </span>
                                     <?php endif; ?>
@@ -459,7 +457,7 @@ if (isset($_GET['export']) && in_array($_GET['export'] ?? '', ['csv', 'excel', '
                                         </span>
                                     <?php elseif ($isOverdue): ?>
                                         <span class="px-2.5 py-1 text-xs rounded-full bg-red-100 text-red-600 font-bold animate-pulse">
-                                            ⚠️ ເກີນກຳນົດ
+                                             ເກີນກຳນົດ
                                         </span>
                                     <?php else: ?>
                                         <span class="px-2.5 py-1 text-xs rounded-full bg-blue-100 text-blue-700 font-medium">
@@ -702,12 +700,6 @@ function filterIssuanceItems(type) {
         option.hidden = !(matchesSearch && matchesCategory);
     });
 }
-
-// function exportItems() {
-//     const type = prompt("ກະລຸນາພິມປະເພດ 'csv' ເພື່ອສົ່ງອອກຂໍ້ມູນ:", "csv");
-//     if (type) window.location.href = '?admin=items&export=' + type;
-// }
-
 function exportIssuance(type) {
     const searchInput = document.querySelector('input[name="search"]');
     const searchValue = searchInput ? searchInput.value.trim() : '';

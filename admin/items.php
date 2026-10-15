@@ -601,10 +601,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $items = [];
 $categories = [];
 $total_usable_stock = 0;
+$itemReportHeader = ['schoolName' => 'ຝ່າຍ ICT', 'logoData' => ''];
 
 if (isset($pdo)) {
     try {
         $categories = $pdo->query("SELECT * FROM category ORDER BY cate_name")->fetchAll(PDO::FETCH_ASSOC);
+
+        try {
+            $reportSettings = $pdo->query("SELECT school_name, logo_path FROM settings LIMIT 1")->fetch(PDO::FETCH_ASSOC) ?: [];
+            $itemReportHeader['schoolName'] = $reportSettings['school_name'] ?? $itemReportHeader['schoolName'];
+            $reportLogoPath = assetPath($reportSettings['logo_path'] ?? '');
+            if ($reportLogoPath !== '' && is_file($reportLogoPath)) {
+                $reportLogoInfo = getimagesize($reportLogoPath);
+                if ($reportLogoInfo && in_array($reportLogoInfo['mime'], ['image/jpeg', 'image/png', 'image/gif', 'image/webp'], true)) {
+                    $itemReportHeader['logoData'] = 'data:' . $reportLogoInfo['mime'] . ';base64,' . base64_encode(file_get_contents($reportLogoPath));
+                }
+            }
+        } catch (Throwable $logoError) {
+            error_log('Admin Items report logo error: ' . $logoError->getMessage());
+        }
 
         $sql = "SELECT i.id, i.item_code, i.serial_number, i.name, i.brand, i.model, i.cate_id, i.unit, 
                        i.quantity, i.min_quantity, i.barcode, i.is_active, i.import_date, i.origin, 
@@ -645,7 +660,10 @@ if (isset($pdo)) {
             <i class="fas fa-boxes mr-2"></i>ຮັບອຸປະກອນເຂົ້າ
         </button>
         <button onclick="exportItems()" class="bg-green-500 hover:bg-green-600 text-white px-4 py-2 rounded-lg font-medium transition shadow-md">
-            <i class="fas fa-file-export mr-2"></i>ສົ່ງອອກ
+            <i class="fas fa-file-csv mr-2"></i>CSV
+        </button>
+        <button onclick="exportItemsPDF()" class="bg-rose-600 hover:bg-rose-700 text-white px-4 py-2 rounded-lg font-medium transition shadow-md">
+            <i class="fas fa-file-pdf mr-2"></i>PDF
         </button>
     </div>
 </div>
@@ -858,9 +876,9 @@ if ($alert): ?>
                             </td>
 
                             <td class="py-3 px-4 text-xs">
-                                <div class="text-gray-700 font-medium">📅 ນຳເຂົ້າ: <?php echo $import_date; ?></div>
-                                <div class="text-gray-500 mt-0.5">📍 <?php echo !empty($origin) ? htmlspecialchars($origin) : 'ບໍ່ລະບຸ'; ?></div>
-                                <div class="text-gray-400">🛡️ <?php echo $warranty > 0 ? $warranty . ' ປີ' : 'ບໍ່ມີປະກັນ'; ?></div>
+                                <div class="text-gray-700 font-medium"> ນຳເຂົ້າ: <?php echo $import_date; ?></div>
+                                <div class="text-gray-500 mt-0.5">ທີ່ຢູ່: <?php echo !empty($origin) ? htmlspecialchars($origin) : 'ບໍ່ລະບຸ'; ?></div>
+                                <div class="text-gray-400">ປະກັນ: <?php echo $warranty > 0 ? $warranty . ' ປີ' : 'ບໍ່ມີປະກັນ'; ?></div>
                             </td>
 
                             <td class="py-3 px-4 text-sm text-center font-bold text-gray-700">
@@ -880,7 +898,7 @@ if ($alert): ?>
                             <td class="py-3 px-4 text-center">
                                 <?php if (!empty($editHistory)): ?>
                                     <button onclick="viewEditHistory(<?php echo htmlspecialchars(json_encode($editHistory), ENT_QUOTES, 'UTF-8'); ?>)" class="text-xs bg-amber-100 text-amber-800 hover:bg-amber-200 px-2.5 py-1 rounded-lg transition font-medium">
-                                        ✏️ <?php echo count($editHistory); ?> ຄັ້ງ
+                                         <?php echo count($editHistory); ?> ຄັ້ງ
                                     </button>
                                 <?php else: ?>
                                     <span class="text-gray-400 text-xs">-</span>
@@ -950,7 +968,7 @@ if ($alert): ?>
 <div id="imageViewerModal" class="fixed inset-0 bg-black/70 flex items-center justify-center hidden z-50 p-4">
     <div class="bg-white rounded-2xl max-w-2xl w-full p-4 shadow-2xl overflow-hidden relative">
         <div class="flex justify-between items-center pb-2 border-b mb-3">
-            <h3 class="text-lg font-bold text-gray-800 truncate" id="imageViewerTitle">🖼️ ຮູບພາບອຸປະກອນ</h3>
+            <h3 class="text-lg font-bold text-gray-800 truncate" id="imageViewerTitle">ຮູບພາບອຸປະກອນ</h3>
             <button onclick="closeImageViewerModal()" class="text-gray-400 hover:text-gray-600 transition">
                 <i class="fas fa-times text-2xl"></i>
             </button>
@@ -972,7 +990,7 @@ if ($alert): ?>
 <div id="documentViewerModal" class="fixed inset-0 bg-black/70 flex items-center justify-center hidden z-50 p-4">
     <div class="bg-white rounded-2xl max-w-5xl w-full p-4 shadow-2xl overflow-hidden relative">
         <div class="flex justify-between items-center pb-2 border-b mb-3">
-            <h3 class="text-lg font-bold text-gray-800 truncate" id="documentViewerTitle">📄 ເອກະສານ</h3>
+            <h3 class="text-lg font-bold text-gray-800 truncate" id="documentViewerTitle"> ເອກະສານ</h3>
             <button onclick="closeDocumentViewerModal()" class="text-gray-400 hover:text-gray-600 transition">
                 <i class="fas fa-times text-2xl"></i>
             </button>
@@ -1037,18 +1055,32 @@ if ($alert): ?>
                                     <?php endforeach; ?>
                                 </div>
                             <?php endif; ?>
-                            <select name="category" id="category" required class="form-input">
-                                <option value="">-- ເລືອກໝວດໝູ່ --</option>
-                                <?php foreach ($categories as $cat): ?>
-                                    <option value="<?php echo $cat['cate_id']; ?>"><?php echo htmlspecialchars($cat['cate_name']); ?></option>
-                                <?php endforeach; ?>
-                            </select>
+                            <div class="flex flex-col sm:flex-row gap-2">
+                                <select name="category" id="category" required class="form-input flex-1">
+                                    <option value="">-- ເລືອກໝວດໝູ່ --</option>
+                                    <?php foreach ($categories as $cat): ?>
+                                        <option value="<?php echo $cat['cate_id']; ?>"><?php echo htmlspecialchars($cat['cate_name']); ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                                <button type="button" onclick="toggleInlineCategoryForm()" class="shrink-0 px-3 py-2 border border-emerald-300 text-emerald-700 hover:bg-emerald-50 rounded-lg text-sm font-medium transition">
+                                    <i class="fas fa-plus mr-1"></i>ເພີ່ມໝວດໝູ່
+                                </button>
+                            </div>
+                            <div id="inlineCategoryForm" class="hidden mt-2 flex flex-wrap gap-2">
+                                <input type="hidden" id="inline_category_csrf" value="<?php echo htmlspecialchars(generateCSRFToken(), ENT_QUOTES, 'UTF-8'); ?>">
+                                <input type="text" id="inline_category_name" class="form-input flex-1 min-w-[160px]" placeholder="ຊື່ໝວດໝູ່ໃໝ່" maxlength="100">
+                                <button type="button" id="saveInlineCategoryButton" onclick="createItemCategory()" class="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm font-medium transition">
+                                    <i class="fas fa-save mr-1"></i>ບັນທຶກ
+                                </button>
+                                <button type="button" onclick="closeInlineCategoryForm()" class="px-3 py-2 border text-gray-600 hover:bg-gray-50 rounded-lg text-sm transition">ຍົກເລີກ</button>
+                            </div>
+                            <p id="inlineCategoryStatus" class="mt-1 text-xs" aria-live="polite"></p>
                         </div>
                     </div>
 
                     <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
                         <div>
-                            <label class="block text-sm font-medium text-blue-900 mb-1">📦 ຈຳນວນທັງໝົດ <span class="text-red-500">*</span></label>
+                            <label class="block text-sm font-medium text-blue-900 mb-1"> ຈຳນວນທັງໝົດ <span class="text-red-500">*</span></label>
                             <input type="number" min="0" name="quantity" id="quantity" required class="form-input border-blue-300 font-bold text-blue-700" placeholder="0" value="1">
                         </div>
                         <div>
@@ -1067,7 +1099,7 @@ if ($alert): ?>
                     <h4 class="text-xs font-bold text-gray-600 uppercase tracking-wider mb-3"><i class="fas fa-sliders-h mr-1"></i> ຂໍ້ມູນເພີ່ມເຕີມ (ຖ້າມີ)</h4>
                     
                     <div id="barcode_display_container" class="hidden mb-4">
-                        <label class="block text-sm font-medium text-blue-700 mb-1">🏷️ Barcode </label>
+                        <label class="block text-sm font-medium text-blue-700 mb-1"> Barcode </label>
                         <input type="text" id="display_barcode" class="form-input bg-gray-100 font-mono font-bold text-blue-600 cursor-not-allowed" readonly>
                     </div>
 
@@ -1088,15 +1120,15 @@ if ($alert): ?>
 
                     <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
                         <div>
-                            <label class="block text-sm font-medium text-gray-700 mb-1">📅 ວັນທີນຳເຂົ້າ</label>
+                            <label class="block text-sm font-medium text-gray-700 mb-1"> ວັນທີນຳເຂົ້າ</label>
                             <input type="date" name="import_date" id="import_date" class="form-input text-sm" value="<?php echo date('Y-m-d'); ?>">
                         </div>
                         <div>
-                            <label class="block text-sm font-medium text-gray-700 mb-1">🏭 ປີຜະລິດ (Mfg Year)</label>
+                            <label class="block text-sm font-medium text-gray-700 mb-1">ປີຜະລິດ (Mfg Year)</label>
                             <input type="number" min="1900" max="<?php echo date('Y') + 1; ?>" name="manufacturing_year" id="manufacturing_year" class="form-input text-sm" placeholder="2024">
                         </div>
                         <div>
-                            <label class="block text-sm font-medium text-gray-700 mb-1">💰 Service Tax (%)</label>
+                            <label class="block text-sm font-medium text-gray-700 mb-1"> Service Tax (%)</label>
                             <input type="number" step="0.01" min="0" name="service_tax" id="service_tax" class="form-input text-sm" placeholder="0.00" value="0.00">
                         </div>
                     </div>
@@ -1218,7 +1250,7 @@ if ($alert): ?>
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
                 <div>
-                    <label class="block text-sm font-medium text-gray-700 mb-1">📅 ວັນທີນຳເຂົ້າ</label>
+                    <label class="block text-sm font-medium text-gray-700 mb-1"> ວັນທີນຳເຂົ້າ</label>
                     <input type="date" name="import_date" class="form-input text-sm" value="<?php echo date('Y-m-d'); ?>">
                 </div>
                 <div>
@@ -1391,6 +1423,7 @@ let activeStockFilter = 'all';
 let currentPage = 1;
 const rowsPerPage = 10;
 let visibleRows = [];
+const itemReportHeader = <?php echo json_encode($itemReportHeader, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP); ?>;
 
 // ຟັງຊັ່ນສະແດງ Modal ຮູບພາບຂະໜາດໃຫຍ່
 function viewImageModal(src, title) {
@@ -1419,6 +1452,62 @@ function closeDocumentViewerModal() {
 
 function quickSelectCat(catId) {
     document.getElementById('category').value = catId;
+}
+
+function toggleInlineCategoryForm() {
+    const form = document.getElementById('inlineCategoryForm');
+    form.classList.toggle('hidden');
+    document.getElementById('inlineCategoryStatus').textContent = '';
+    if (!form.classList.contains('hidden')) {
+        document.getElementById('inline_category_name').focus();
+    }
+}
+
+function closeInlineCategoryForm() {
+    document.getElementById('inlineCategoryForm').classList.add('hidden');
+    document.getElementById('inline_category_name').value = '';
+}
+
+async function createItemCategory() {
+    const nameInput = document.getElementById('inline_category_name');
+    const status = document.getElementById('inlineCategoryStatus');
+    const saveButton = document.getElementById('saveInlineCategoryButton');
+    const categoryName = nameInput.value.trim();
+
+    if (!categoryName) {
+        status.className = 'mt-1 text-xs text-red-600';
+        status.textContent = 'ກະລຸນາປ້ອນຊື່ໝວດໝູ່';
+        nameInput.focus();
+        return;
+    }
+
+    saveButton.disabled = true;
+    try {
+        const response = await fetch('<?php echo htmlspecialchars(appUrl('api/add_category.php'), ENT_QUOTES, 'UTF-8'); ?>', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+            body: new URLSearchParams({
+                cate_name: categoryName,
+                csrf_token: document.getElementById('inline_category_csrf').value
+            })
+        });
+        const result = await response.json();
+        if (!response.ok || !result.success) {
+            throw new Error(result.message || 'ບໍ່ສາມາດເພີ່ມໝວດໝູ່ໄດ້');
+        }
+
+        const categorySelect = document.getElementById('category');
+        categorySelect.add(new Option(result.category.cate_name, result.category.cate_id, true, true));
+        categorySelect.value = result.category.cate_id;
+        status.className = 'mt-1 text-xs text-emerald-700';
+        status.textContent = 'ເພີ່ມໝວດໝູ່ ແລະ ເລືອກໃຫ້ແລ້ວ';
+        closeInlineCategoryForm();
+    } catch (error) {
+        status.className = 'mt-1 text-xs text-red-600';
+        status.textContent = error.message;
+    } finally {
+        saveButton.disabled = false;
+    }
 }
 
 function setStockFilter(type, btn) {
@@ -1916,8 +2005,70 @@ function previewDocFile(input) {
 }
 
 function exportItems() {
-    const type = prompt("ກະລຸນາພິມປະເພດ 'csv' ເພື່ອສົ່ງອອກຂໍ້ມູນ:", "csv");
-    if (type) window.location.href = '?admin=items&export=' + type;
+    window.location.href = '?admin=items&export=csv&token=<?php echo rawurlencode(generateCSRFToken()); ?>';
+}
+
+function exportItemsPDF() {
+    if (visibleRows.length === 0) {
+        alert('ບໍ່ມີຂໍ້ມູນຕາມເງື່ອນໄຂຄົ້ນຫາສຳລັບສົ່ງອອກ');
+        return;
+    }
+
+    const printWindow = window.open('', '_blank', 'width=1200,height=800');
+    if (!printWindow) {
+        alert('ກະລຸນາອະນຸຍາດ popup ເພື່ອສົ່ງອອກ PDF');
+        return;
+    }
+
+    const escapeReportValue = value => {
+        const element = document.createElement('div');
+        element.textContent = value;
+        return element.innerHTML;
+    };
+    const cleanReportText = value => value
+        .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const getCellText = (row, index) => cleanReportText(row.cells[index]?.innerText || '');
+    const getCellLines = (row, index) => Array.from(row.cells[index]?.children || [])
+        .map(element => cleanReportText(element.innerText || ''))
+        .filter(Boolean);
+    const headers = ['ລຳດັບ', 'ລະຫັດອຸປະກອນ', 'Serial Number', 'ຊື່ / Brand & Model', 'ປະເພດ', 'ປີຜະລິດ', 'Service Tax', 'ວັນທີນຳເຂົ້າ / ທີ່ມາ / ປະກັນ', 'ຈຳນວນຄົງເຫຼືອ', 'ໝາຍເຫດ'];
+    const rows = visibleRows.map((row, index) => [
+        index + 1,
+        getCellText(row, 2),
+        getCellText(row, 3),
+        getCellText(row, 4),
+        getCellText(row, 5),
+        getCellText(row, 6),
+        getCellText(row, 7),
+        getCellLines(row, 8),
+        getCellText(row, 9),
+        getCellText(row, 10)
+    ]);
+    const headerHtml = headers.map(header => `<th>${escapeReportValue(header)}</th>`).join('');
+    const rowsHtml = rows.map(row => `<tr>${row.map(value => {
+        const cellHtml = Array.isArray(value)
+            ? value.map(line => escapeReportValue(line)).join('<br>')
+            : escapeReportValue(String(value));
+        return `<td>${cellHtml}</td>`;
+    }).join('')}</tr>`).join('');
+    const reportTitle = 'ລາຍງານລາຍການອຸປະກອນ';
+    const logoHtml = itemReportHeader.logoData
+        ? `<div class="logo"><img src="${itemReportHeader.logoData}" alt="Logo"></div>`
+        : '';
+    const schoolNameHtml = escapeReportValue(itemReportHeader.schoolName || 'ຝ່າຍ ICT');
+
+    printWindow.document.write(`<!DOCTYPE html><html lang="lo"><head><meta charset="UTF-8"><title>${reportTitle}</title><style>
+        @page{size:A4 landscape;margin:10mm}body{font-family:'Noto Sans Lao','Phetsarath OT',Arial,sans-serif;color:#1e293b;padding:16px}.nation,.school,.title{text-align:center;font-weight:700;line-height:1.7}.logo{text-align:center;margin:8px 0}.logo img{width:64px;height:64px;object-fit:contain;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:4px;box-shadow:0 2px 6px #0002}.title{font-size:18px;margin:14px 0}.meta{display:flex;justify-content:space-between;font-size:12px;margin:10px 0}table{width:100%;border-collapse:collapse;font-size:10px}th,td{border:1px solid #cbd5e1;padding:5px 6px;text-align:left;vertical-align:top}th{background:#f1f5f9;text-align:center}tr{break-inside:avoid}.no-print{text-align:right;margin-bottom:12px}@media print{.no-print{display:none}}
+        </style></head><body><div class="no-print"><button onclick="window.print()">ພິມ / ບັນທຶກເປັນ PDF</button></div>
+        <div class="nation">ສາທາລະນະລັດ ປະຊາທິປະໄຕ ປະຊາຊົນລາວ<br>ສັນຕິພາບ ເອກະລາດ ປະຊາທິປະໄຕ ເອກະພາບ ວັດທະນາຖາວອນ</div>
+        ${logoHtml}<div class="school">${schoolNameHtml}</div>
+        <h1 class="title">${reportTitle}<br><small>Inventory Items Report</small></h1>
+        <div class="meta"><span>ວັນທີພິມ: ${new Date().toLocaleDateString('lo-LA')}</span><span>ຈຳນວນລາຍການ: ${rows.length}</span></div>
+        <table><thead><tr>${headerHtml}</tr></thead><tbody>${rowsHtml}</tbody></table>
+        <script>window.onload=function(){setTimeout(function(){window.print();},300);};<\/script></body></html>`);
+    printWindow.document.close();
 }
 
 // ໂຫຼດ Pagination ເມື່ອເລີ່ມຕົ້ນ
