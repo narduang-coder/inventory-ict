@@ -1483,7 +1483,7 @@ async function createItemCategory() {
 
     saveButton.disabled = true;
     try {
-        const response = await fetch('<?php echo htmlspecialchars(appUrl('api/add_category.php'), ENT_QUOTES, 'UTF-8'); ?>', {
+        const response = await fetch('<?php echo htmlspecialchars(rtrim(APP_BASE_URL, '/') . '/api/add_category.php', ENT_QUOTES, 'UTF-8'); ?>', {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
             body: new URLSearchParams({
