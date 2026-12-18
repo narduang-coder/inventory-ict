@@ -163,9 +163,10 @@ $school = $stmt->fetch();
             <a href="user.php?user=items" class="sidebar-item <?php echo $page == 'items' ? 'active' : ''; ?>">
                 <i class="fas fa-boxes-stacked"></i> ຈັດການອຸປະກອນ
             </a>
-            <a href="?user=tsg_management" class="sidebar-item <?php echo $page == 'tsg_management' ? 'active' : ''; ?>">
-                <i class="fas fa-boxes-stacked"></i> ຄຸ້ມຄອງ ຊຄທ ພະແນກ
+            <a href="?user=fixed_assets" class="sidebar-item <?php echo $page == 'fixed_assets' ? 'active' : ''; ?>">
+                <i class="fas fa-building"></i> ອຸປະກອນທີ່ເປັນ ຊຄທ ຂອງພະແນກ
             </a>
+
             <a href="?user=return" class="sidebar-item <?php echo $page == 'return' ? 'active' : ''; ?>">
                 <i class="fas fa-rotate-left"></i> ສົ່ງອຸປະກອນຄືນ
             </a>
@@ -197,6 +198,9 @@ $school = $stmt->fetch();
         case 'items': 
             include USER_PATH . 'items.php'; 
             break;
+        case 'fixed_assets':
+            include USER_PATH . 'fixed_assets.php';
+            break;
         case 'tsg_management': 
             include USER_PATH . 'tsg_management.php'; 
             break;
@@ -209,6 +213,7 @@ $school = $stmt->fetch();
     ?>
     </div>
     
+    <script src="<?php echo htmlspecialchars(rtrim(APP_BASE_URL, '/') . '/assets/js/print.js', ENT_QUOTES, 'UTF-8'); ?>"></script>
     <script>
         function toggleSidebar() {
             document.getElementById('sidebar').classList.toggle('open');

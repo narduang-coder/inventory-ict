@@ -4,7 +4,18 @@ checkRole(['user']);
 
 $user_department = $_SESSION['department'] ?? '';
 $search_query = trim($_GET['search'] ?? '');
+$category_query = $_GET['category_id'] ?? '';
+$category_id = is_scalar($category_query)
+    ? filter_var((string)$category_query, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])
+    : false;
+$category_id = $category_id !== false ? $category_id : null;
 $my_department_items = [];
+$categories = [];
+
+if (isset($pdo)) {
+    $categories = $pdo->query("SELECT cate_id, cate_name FROM category ORDER BY cate_name ASC")
+        ->fetchAll(PDO::FETCH_ASSOC);
+}
 
 if (!empty($user_department) && isset($pdo)) {
     // ແຍກ Parameter ສຳລັບແຕ່ລະ Subquery
@@ -17,7 +28,7 @@ if (!empty($user_department) && isset($pdo)) {
     $search_condition = "";
     if (!empty($search_query)) {
         // ແຍກ Parameter :search ເປັນ 4 ຕົວ ເພື່ອປ້ອງກັນ Error HY093 ໃນ PDO
-        $search_condition = " AND (i.name LIKE :search1 
+        $search_condition .= " AND (i.name LIKE :search1
                                 OR i.item_code LIKE :search2 
                                 OR c.cate_name LIKE :search3 
                                 OR da.asset_code LIKE :search4) ";
@@ -27,6 +38,10 @@ if (!empty($user_department) && isset($pdo)) {
         $params['search2'] = $search_term;
         $params['search3'] = $search_term;
         $params['search4'] = $search_term;
+    }
+    if ($category_id !== null) {
+        $search_condition .= " AND i.cate_id = :category_id ";
+        $params['category_id'] = $category_id;
     }
 
     $sql = "
@@ -85,6 +100,19 @@ if (!empty($user_department) && isset($pdo)) {
     $stmt->execute($params);
     $my_department_items = $stmt->fetchAll(PDO::FETCH_ASSOC);
 }
+
+$items_per_page = 10;
+$total_items = count($my_department_items);
+$total_pages = max(1, (int)ceil($total_items / $items_per_page));
+$requested_page = $_GET['page'] ?? 1;
+$requested_page = is_scalar($requested_page)
+    ? filter_var((string)$requested_page, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])
+    : false;
+$current_page = min($requested_page !== false ? $requested_page : 1, $total_pages);
+$start_offset = ($current_page - 1) * $items_per_page;
+$page_items = array_slice($my_department_items, $start_offset, $items_per_page);
+$pagination_params = $_GET;
+unset($pagination_params['page']);
 ?>
 
 <div class="p-6 bg-white rounded-2xl border border-slate-200/80 shadow-sm">
@@ -96,14 +124,14 @@ if (!empty($user_department) && isset($pdo)) {
         </h2>
 
         <!-- ຟອມຄົ້ນຫາ -->
-        <form method="GET" action="" class="flex items-center gap-2 w-full md:w-auto">
+        <form method="GET" action="" class="flex flex-col sm:flex-row sm:items-center gap-2 w-full md:w-auto">
             <?php foreach ($_GET as $key => $value): ?>
-                <?php if ($key !== 'search'): ?>
+                <?php if ($key !== 'search' && $key !== 'category_id' && $key !== 'page'): ?>
                     <input type="hidden" name="<?php echo htmlspecialchars($key); ?>" value="<?php echo htmlspecialchars($value); ?>">
                 <?php endif; ?>
             <?php endforeach; ?>
 
-            <div class="relative w-full md:w-72">
+            <div class="relative w-full sm:w-72">
                 <span class="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-slate-400">
                     <i class="fas fa-search"></i>
                 </span>
@@ -116,7 +144,7 @@ if (!empty($user_department) && isset($pdo)) {
                 <?php if (!empty($search_query)): ?>
                     <?php 
                         $clear_params = $_GET;
-                        unset($clear_params['search']);
+                        unset($clear_params['search'], $clear_params['page']);
                         $clear_url = '?' . http_build_query($clear_params);
                     ?>
                     <a href="<?php echo htmlspecialchars($clear_url); ?>" 
@@ -126,6 +154,15 @@ if (!empty($user_department) && isset($pdo)) {
                     </a>
                 <?php endif; ?>
             </div>
+            <select name="category_id" class="w-full sm:w-48 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white">
+                <option value="">-- ທຸກປະເພດ --</option>
+                <?php foreach ($categories as $category): ?>
+                    <option value="<?php echo (int)$category['cate_id']; ?>"
+                        <?php echo $category_id === (int)$category['cate_id'] ? 'selected' : ''; ?>>
+                        <?php echo htmlspecialchars($category['cate_name']); ?>
+                    </option>
+                <?php endforeach; ?>
+            </select>
             <button type="submit" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-xl text-sm transition-colors shadow-sm flex items-center gap-1.5 shrink-0">
                 <i class="fas fa-search text-xs"></i> ຄົ້ນຫາ
             </button>
@@ -147,8 +184,8 @@ if (!empty($user_department) && isset($pdo)) {
                 </tr>
             </thead>
             <tbody class="divide-y divide-slate-100">
-                <?php if (count($my_department_items) > 0): ?>
-                    <?php foreach ($my_department_items as $item): ?>
+                <?php if ($total_items > 0): ?>
+                    <?php foreach ($page_items as $item): ?>
                         <tr class="hover:bg-slate-50 transition-colors">
                             <td class="px-4 py-3 font-mono text-xs"><?php echo htmlspecialchars($item['item_code'] ?? '-'); ?></td>
                             <td class="px-4 py-3 font-mono text-xs text-indigo-600 font-semibold">
@@ -177,4 +214,49 @@ if (!empty($user_department) && isset($pdo)) {
             </tbody>
         </table>
     </div>
+    <?php if ($total_items > 0): ?>
+        <div class="mt-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-sm">
+            <p class="text-slate-500">
+                ສະແດງ <?php echo number_format($start_offset + 1); ?>-<?php echo number_format(min($start_offset + count($page_items), $total_items)); ?>
+                ຈາກ <?php echo number_format($total_items); ?> ລາຍການ
+            </p>
+            <?php if ($total_pages > 1): ?>
+                <nav class="flex items-center justify-center gap-2" aria-label="Pagination">
+                    <?php if ($current_page > 1): ?>
+                        <?php
+                            $pagination_params['page'] = $current_page - 1;
+                            $previous_page_url = '?' . http_build_query($pagination_params);
+                        ?>
+                        <a href="<?php echo htmlspecialchars($previous_page_url); ?>"
+                           class="px-3 py-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50">
+                            <i class="fas fa-chevron-left mr-1"></i> ໜ້າກ່ອນ
+                        </a>
+                    <?php else: ?>
+                        <span class="px-3 py-2 rounded-lg border border-slate-100 text-slate-300" aria-disabled="true">
+                            <i class="fas fa-chevron-left mr-1"></i> ໜ້າກ່ອນ
+                        </span>
+                    <?php endif; ?>
+
+                    <span class="min-w-[5rem] text-center font-medium text-slate-600">
+                        ໜ້າ <?php echo number_format($current_page); ?> / <?php echo number_format($total_pages); ?>
+                    </span>
+
+                    <?php if ($current_page < $total_pages): ?>
+                        <?php
+                            $pagination_params['page'] = $current_page + 1;
+                            $next_page_url = '?' . http_build_query($pagination_params);
+                        ?>
+                        <a href="<?php echo htmlspecialchars($next_page_url); ?>"
+                           class="px-3 py-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50">
+                            ໜ້າຖັດໄປ <i class="fas fa-chevron-right ml-1"></i>
+                        </a>
+                    <?php else: ?>
+                        <span class="px-3 py-2 rounded-lg border border-slate-100 text-slate-300" aria-disabled="true">
+                            ໜ້າຖັດໄປ <i class="fas fa-chevron-right ml-1"></i>
+                        </span>
+                    <?php endif; ?>
+                </nav>
+            <?php endif; ?>
+        </div>
+    <?php endif; ?>
 </div>

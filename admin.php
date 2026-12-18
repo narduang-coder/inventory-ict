@@ -8,16 +8,6 @@ $page = isset($_GET['admin']) ? $_GET['admin'] : 'dashboard';
 // 1. ຈັດການ Export ທັງໝົດກ່ອນເລີ່ມ Render HTML Output
 // -------------------------------------------------------------
 
-// Export CSV ສໍາລັບ items
-if (isset($_GET['export']) && $_GET['export'] == 'csv' && $page == 'items') {
-    $token = $_GET['token'] ?? '';
-    if (!verifyCSRFToken($token)) {
-        die('Unauthorized access');
-    }
-    exportItemsToCSV($pdo);
-    exit();
-}
-
 if (isset($_GET['export']) && $page === 'dashboard' && in_array($_GET['export'], ['excel', 'pdf'], true)) {
     if (!verifyCSRFToken($_GET['token'] ?? '')) {
         http_response_code(403);
@@ -90,21 +80,10 @@ if (isset($_GET['export']) && $page === 'dashboard' && in_array($_GET['export'],
     }, $topUserRows);
 
     $filename = 'dashboard_summary_' . date('Y-m-d');
-    $reportHtml = '<!DOCTYPE html><html><head><meta charset="UTF-8"><style>body{font-family:"Phetsarath OT","Noto Sans Lao",Arial,sans-serif;color:#111}.letterhead{text-align:center;font-weight:bold;line-height:1.7}.logo{text-align:center;margin:8px 0}.org{text-align:center;font-weight:bold;margin:6px 0}.title{text-align:center;font-size:18px;line-height:1.7;margin:14px 0}.meta{text-align:right;margin:8px 0;font-size:12px}.section-title{font-weight:bold;margin:18px 0 6px}.report-table{border-collapse:collapse;width:100%;margin-bottom:14px;font-size:11px}.report-table th,.report-table td{border:1px solid #111;padding:6px;vertical-align:top}.report-table th{text-align:center;background:#e8eef5}.report-table .empty{text-align:center;color:#555}.report-table.summary td:nth-child(odd){font-weight:bold;background:#f6f7f9}.print-actions{text-align:right;margin-bottom:12px}@page{size:A4 portrait;margin:12mm}@media print{.print-actions{display:none}thead{display:table-header-group}tr{break-inside:avoid}}</style></head><body>';
-    if ($_GET['export'] === 'pdf') {
-        $reportHtml .= '<div class="print-actions"><button onclick="window.print()">ພິມ / ບັນທຶກເປັນ PDF</button></div>';
-    }
-    $reportHtml .= '<div class="letterhead">ສາທາລະນະລັດ ປະຊາທິປະໄຕ ປະຊາຊົນລາວ<br>ສັນຕິພາບ ເອກະລາດ ປະຊາທິປະໄຕ ເອກະພາບ ວັດທະນາຖາວອນ</div>';
-    if ($_GET['export'] === 'pdf' && $logoHtml !== '') $reportHtml .= '<div class="logo">' . $logoHtml . '</div>';
-    $reportHtml .= '<div class="org">' . $escapeExport($schoolName) . '</div><h1 class="title">ບົດສະຫຼຸບພາບລວມລະບົບ<br><small>Inventory Dashboard Summary</small></h1>';
-    $reportHtml .= '<div class="meta">ວັນທີລາຍງານ: ' . date('d/m/Y') . '</div>';
-    $reportHtml .= '<div class="section-title">ສະຫຼຸບຕົວເລກ</div>' . $buildTable(['ລາຍການ', 'ຈຳນວນ', 'ລາຍການ', 'ຈຳນວນ'], $summaryRows);
-    $reportHtml .= '<div class="section-title">ອຸປະກອນໃກ້ໝົດ</div>' . $buildTable(['ຊື່ອຸປະກອນ', 'ລະຫັດ', 'ຄົງເຫຼືອ', 'ລະດັບຕ່ຳສຸດ'], $lowStockReportRows);
-    $reportHtml .= '<div class="section-title">ຄຳຂໍລ່າສຸດ</div>' . $buildTable(['ຜູ້ຂໍ', 'ຈຸດປະສົງ', 'ສະຖານະ', 'ວັນທີ'], $recentReportRows);
-    $reportHtml .= '<div class="section-title">ສະຖິຕິການເບີກລາຍເດືອນ</div>' . $buildTable(['ເດືອນ', 'ອະນຸມັດ', 'ລໍຖ້າ', 'ປະຕິເສດ'], $monthlyReportRows);
-    $reportHtml .= '<div class="section-title">ອຸປະກອນຍອດນິຍົມ</div>' . $buildTable(['ອຸປະກອນ', 'ລະຫັດ', 'ຈຳນວນທີ່ເບີກ', 'ຈຳນວນຄຳຂໍ'], $popularReportRows);
-    $reportHtml .= '<div class="section-title">ຜູ້ໃຊ້ທີ່ເບີກຫຼາຍ</div>' . $buildTable(['ຊື່ຜູ້ໃຊ້', 'Username', 'ຈຳນວນຄຳຂໍ', 'ຈຳນວນອຸປະກອນ'], $topUserReportRows);
-    $reportHtml .= '</body></html>';
+    $printScriptUrl = htmlspecialchars(rtrim(APP_BASE_URL, '/') . '/assets/js/print.js', ENT_QUOTES, 'UTF-8');
+    ob_start();
+    require __DIR__ . '/reports/dashboard_summary.php';
+    $reportHtml = ob_get_clean();
 
     if ($_GET['export'] === 'excel') {
         header('Content-Type: application/vnd.ms-excel; charset=utf-8');
@@ -115,7 +94,7 @@ if (isset($_GET['export']) && $page === 'dashboard' && in_array($_GET['export'],
 
     header('Content-Type: text/html; charset=utf-8');
     header('Content-Disposition: inline; filename=' . $filename . '.pdf');
-    echo str_replace('</body>', '<script>window.addEventListener("load",function(){window.print();});</script></body>', $reportHtml);
+    echo $reportHtml;
     exit;
 }
 
@@ -251,7 +230,7 @@ if (isset($_GET['export']) && $page === 'issuance') {
             echo '<tr><td colspan="7" class="letterhead" style="border:0;padding:6px">' . $escapeExport($schoolName) . '</td></tr>';
             echo '<tr><td colspan="7" class="title" style="border:0">ບັນຊີລາຍການອອກຈ່າຍອຸປະກອນ<br><span style="font-size:14px">Equipment Issuance List</span></td></tr>';
             echo '<tr><td colspan="4" class="meta" style="border:0">ວັນທີພິມ: ' . date('d/m/Y') . '</td><td colspan="3" class="meta" style="border:0;text-align:right">ລວມ ' . count($reportRows) . ' ລາຍການ</td></tr>';
-            echo '<tr class="colhead"><th style="width:6%">ລ/ດ</th><th style="width:27%">ລາຍການອຸປະກອນ</th><th style="width:17%">ຜູ້ຮັບ</th><th style="width:17%">ພະແນກ</th><th style="width:12%">ວັນທີ</th><th style="width:9%">ຈຳນວນ</th><th style="width:12%">ລາຍເຊັນ</th></tr>';
+            echo '<tr class="colhead"><th style="width:6%">ລ/ດ</th><th style="width:27%">ລາຍການອຸປະກອນ</th><th style="width:17%">ຜູ້ຮັບ</th><th style="width:17%">ພະແນກ</th><th style="width:12%">ວັນທີ</th>< style="width:9%">ຈຳນວນ</</tr>';
             foreach ($reportRows as $reportRow) {
                 echo '<tr>';
                 foreach ($reportRow as $cellIndex => $cell) {
@@ -261,7 +240,7 @@ if (isset($_GET['export']) && $page === 'issuance') {
                 }
                 echo '</tr>';
             }
-            echo '<tr><td colspan="3" style="border:0;text-align:center;padding-top:36px">ຜູ້ຈ່າຍ: ........................................</td><td colspan="4" style="border:0;text-align:center;padding-top:36px">ຜູ້ຮັບຜິດຊອບ: ........................................</td></tr>';
+            echo '<tr><td colspan="2" style="border:0;text-align:center;padding-top:36px">ຫົວໜ້າພະແນກບໍລິຫານ-ສັງລວມ<br><br>........................................</td><td colspan="2" style="border:0;text-align:center;padding-top:36px">ຜູ້ຂໍເບີກ<br><br>........................................</td></tr>';
             echo "</table></body></html>\n";
             exit;
         }
@@ -269,26 +248,10 @@ if (isset($_GET['export']) && $page === 'issuance') {
         if ($exportType === 'pdf') {
             header('Content-Type: text/html; charset=utf-8');
             header('Content-Disposition: inline; filename=' . $filename . '.pdf');
-            echo '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Issuance Export</title><style>@page{size:A4 portrait;margin:12mm}body{font-family:"Phetsarath OT","Noto Sans Lao",Arial,sans-serif;margin:0;color:#111}.letterhead{text-align:center;font-weight:bold;font-size:14px;line-height:1.7}.logo{text-align:center;margin:8px 0}.logo img{height:58px;max-width:90px;object-fit:contain}.org{text-align:center;font-weight:bold;margin:6px 0}.title{text-align:center;font-size:18px;font-weight:bold;line-height:1.7;margin:16px 0}.title small{font-size:13px}.meta{display:flex;justify-content:space-between;margin:12px 0;font-size:12px}table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:10px;line-height:1.1}th,td{border:1px solid #111;padding:3px 4px;text-align:left;vertical-align:middle;overflow-wrap:anywhere}th{text-align:center;font-weight:bold;background:#f3f4f6}.center{text-align:center}.signature{height:42px}.signoff{display:flex;justify-content:space-around;margin-top:8px;text-align:center;font-size:12px;line-height:1.2;break-inside:avoid;page-break-inside:avoid}.print-actions{margin:0 0 14px;text-align:right}.print-actions button{padding:8px 14px}@media print{.print-actions{display:none}body{print-color-adjust:exact;-webkit-print-color-adjust:exact}thead{display:table-header-group}tr{break-inside:avoid}}</style></head><body>';
-            echo '<div class="print-actions"><button type="button" onclick="window.print()">ພິມ / ບັນທຶກເປັນ PDF</button></div>';
-            echo '<header class="letterhead">ສາທາລະນະລັດ ປະຊາທິປະໄຕ ປະຊາຊົນລາວ<br>ສັນຕິພາບ ເອກະລາດ ປະຊາທິປະໄຕ ເອກະພາບ ວັດທະນາຖາວອນ</header>';
-            if ($logoHtml !== '') echo '<div class="logo">' . $logoHtml . '</div>';
-            echo '<div class="org">' . $escapeExport($schoolName) . '</div>';
-            echo '<h1 class="title">ລາຍການເບີກຈ່າຍອຸປະກອນ<br><small>Equipment Issuance List</small></h1>';
-            echo '<div class="meta"><span>ວັນທີພິມ: ' . date('d/m/Y') . '</span><span>ລວມ ' . count($reportRows) . ' ລາຍການ</span></div>';
-            echo '<table><thead><tr><th style="width:6%">ລ/ດ</th><th style="width:27%">ລາຍການອຸປະກອນ</th><th style="width:17%">ຜູ້ຮັບ</th><th style="width:17%">ພະແນກ</th><th style="width:12%">ວັນທີ</th><th style="width:9%">ຈຳນວນ</th><th style="width:12%">ລາຍເຊັນ</th></tr></thead><tbody>';
-            foreach ($reportRows as $reportRow) {
-                echo '<tr>';
-                foreach ($reportRow as $cellIndex => $cell) {
-                    $class = in_array($cellIndex, [0, 4, 5], true) ? ' class="center"' : '';
-                    if ($cellIndex === 6) $class = ' class="signature"';
-                    echo '<td' . $class . '>' . nl2br($escapeExport($cell)) . '</td>';
-                }
-                echo '</tr>';
-            }
-            echo '</tbody></table><div class="signoff"><div>ຫົວໜ້າພະແນກບໍລິຫານ-ສັງລວມ<br><br>........................................</div><div>ຜູ້ຈ່າຍ<br><br>........................................</div></div>';
-            echo '<script>window.addEventListener("load",function(){window.print();});</script>';
-            echo '</body></html>';
+            $printScriptUrl = htmlspecialchars(rtrim(APP_BASE_URL, '/') . '/assets/js/print.js', ENT_QUOTES, 'UTF-8');
+            ob_start();
+            require __DIR__ . '/reports/issuance.php';
+            echo ob_get_clean();
             exit;
         }
     }
@@ -322,6 +285,7 @@ $total_value = $pdo->query("SELECT SUM(price_per_unit * quantity) FROM items")->
 $pages = [
     'dashboard' => ADMIN_PATH . 'dashboard.php',
     'items' => ADMIN_PATH . 'items.php',
+    'fixed_assets' => ADMIN_PATH . 'fixed_assets.php',
     'item_detail' => ADMIN_PATH . 'item_detail.php',
     'categories' => ADMIN_PATH . 'categories.php',
     'requests' => ADMIN_PATH . 'requests.php',
@@ -333,45 +297,6 @@ $pages = [
     'issuance' => ADMIN_PATH . 'issuance.php',
 ];
 $page_file = isset($pages[$page]) ? $pages[$page] : $pages['dashboard'];
-
-// ຟັງຊັນສົ່ງອອກ CSV
-function exportItemsToCSV($pdo) {
-    header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename=items_' . date('Y-m-d') . '.csv');
-    header('Pragma: no-cache');
-    header('Expires: 0');
-    
-    $output = fopen('php://output', 'w');
-    fwrite($output, "\xEF\xBB\xBF");
-    fputcsv($output, [
-        'item_code', 'serial_number', 'name', 'category', 'brand', 'model', 'unit',
-        'price_per_unit', 'quantity', 'min_quantity', 'barcode', 'import_date',
-        'manufacturing_year', 'service_tax', 'origin', 'warranty_years', 'remark'
-    ]);
-    
-    $stmt = $pdo->prepare("
-         SELECT i.item_code, i.serial_number, i.name, c.cate_name, i.brand, i.model, i.unit,
-             i.price_per_unit, i.quantity, i.min_quantity, i.barcode, i.import_date,
-             i.manufacturing_year, i.service_tax, i.origin, i.warranty_years, i.remark
-         FROM items i
-         LEFT JOIN category c ON i.cate_id = c.cate_id
-         WHERE i.is_active = 1
-         ORDER BY i.id
-    ");
-    $stmt->execute();
-    while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
-        $values = array_values($row);
-        foreach ($values as &$value) {
-            if (is_string($value) && preg_match('/^[\s]*[=+@-]/u', $value)) {
-                $value = "'" . $value;
-            }
-        }
-        unset($value);
-        fputcsv($output, $values);
-    }
-    fclose($output);
-    exit();
-}
 
 // Stream item BLOBs before the admin layout writes any response body.
 if ($page === 'items' && isset($_GET['get_blob'])) {
@@ -388,6 +313,88 @@ if ($page === 'items' && isset($_GET['get_blob'])) {
 
     http_response_code(404);
     exit('File Not Found');
+}
+
+// Stream fixed-asset history reports before the admin layout writes any HTML.
+if ($page === 'issuance' && isset($_GET['asset_history_pdf'])) {
+    if (!verifyCSRFToken($_GET['token'] ?? '')) {
+        http_response_code(403);
+        exit('Unauthorized access');
+    }
+
+    $historySearch = trim($_GET['asset_history_search'] ?? '');
+    $historyDepartment = trim($_GET['asset_history_department'] ?? '');
+    $historyDateFrom = trim($_GET['asset_history_date_from'] ?? '');
+    $historyDateTo = trim($_GET['asset_history_date_to'] ?? '');
+    $historyConditions = [];
+    $historyParams = [];
+    if ($historySearch !== '') {
+        $historyConditions[] = "(fa.asset_tag LIKE ? OR fa.name LIKE ? OR h.action_type LIKE ?
+            OR h.issued_to LIKE ? OR h.department LIKE ? OR h.reference_no LIKE ?
+            OR h.location LIKE ? OR h.remark LIKE ?)";
+        $historyParams = array_fill(0, 8, '%' . $historySearch . '%');
+    }
+    if ($historyDepartment !== '') {
+        $historyConditions[] = 'h.department = ?';
+        $historyParams[] = $historyDepartment;
+    }
+    if ($historyDateFrom !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $historyDateFrom)) {
+        $historyConditions[] = 'DATE(h.created_at) >= ?';
+        $historyParams[] = $historyDateFrom;
+    }
+    if ($historyDateTo !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $historyDateTo)) {
+        $historyConditions[] = 'DATE(h.created_at) <= ?';
+        $historyParams[] = $historyDateTo;
+    }
+    $historyWhere = $historyConditions ? ' WHERE ' . implode(' AND ', $historyConditions) : '';
+
+    $historyPdfStmt = $pdo->prepare(
+        'SELECT h.*, fa.asset_tag, fa.name AS asset_name
+         FROM fixed_asset_history h
+         LEFT JOIN fixed_assets fa ON fa.id = h.fixed_asset_id' .
+        $historyWhere .
+        ' ORDER BY h.created_at DESC, h.id DESC'
+    );
+    $historyPdfStmt->execute($historyParams);
+    $historyPdfRows = $historyPdfStmt->fetchAll(PDO::FETCH_ASSOC);
+    $historyLabels = [
+        'issued' => 'ເບີກ/ຈ່າຍ',
+        'transferred' => 'ຍ້າຍພະແນກ',
+        'created' => 'ເພີ່ມຂໍ້ມູນ',
+        'updated' => 'ແກ້ໄຂຂໍ້ມູນ',
+        'retired' => 'ລຶບ/ນຳອອກ',
+    ];
+
+    $escapeHistoryCell = static function ($value): string {
+        return htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8');
+    };
+    ob_start();
+    echo '<!DOCTYPE html><html lang="lo"><head><meta charset="UTF-8">';
+    echo '<title>ລາຍງານປະຫວັດຄຸກພັນ</title>';
+    echo '<style>@page{size:A4 landscape;margin:10mm}body{font-family:Arial,sans-serif;font-size:11px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #777;padding:6px;text-align:left}th{background:#eee}h2{text-align:center}</style></head><body>';
+    echo '<h2>ລາຍງານປະຫວັດການເບີກ-ຍ້າຍອຸປະກອນ</h2>';
+    echo '<table><thead><tr><th>ວັນທີ</th><th>ລະຫັດ ຊຄທ</th><th>ຊື່ອຸປະກອນ</th><th>ປະເພດ</th><th>ຜູ້ນຳໃຊ້</th><th>ພະແນກ</th><th>ຈຳນວນ</th><th>ເລກອ້າງອີງ</th></tr></thead><tbody>';
+    foreach ($historyPdfRows as $history) {
+        echo '<tr>'
+            . '<td>' . $escapeHistoryCell(date('d/m/Y H:i', strtotime($history['created_at']))) . '</td>'
+            . '<td>' . $escapeHistoryCell($history['asset_tag'] ?: '-') . '</td>'
+            . '<td>' . $escapeHistoryCell($history['asset_name'] ?: '-') . '</td>'
+            . '<td>' . $escapeHistoryCell($historyLabels[$history['action_type']] ?? $history['action_type']) . '</td>'
+            . '<td>' . $escapeHistoryCell($history['issued_to'] ?: '-') . '</td>'
+            . '<td>' . $escapeHistoryCell($history['department'] ?: '-') . '</td>'
+            . '<td>' . number_format((int)$history['quantity']) . '</td>'
+            . '<td>' . $escapeHistoryCell($history['reference_no'] ?: '-') . '</td></tr>';
+    }
+    if (!$historyPdfRows) {
+        echo '<tr><td colspan="8" style="text-align:center">ບໍ່ມີຂໍ້ມູນ</td></tr>';
+    }
+    echo '</tbody></table><script>window.print();</script></body></html>';
+    $historyPdfHtml = ob_get_clean();
+
+    header('Content-Type: text/html; charset=utf-8');
+    header('Content-Disposition: inline; filename="fixed_asset_history_' . date('Y-m-d') . '.pdf"');
+    echo $historyPdfHtml;
+    exit;
 }
 ?>
 <!DOCTYPE html>
@@ -569,8 +576,14 @@ if ($page === 'items' && isset($_GET['get_blob'])) {
             <a href="?admin=dashboard" class="sidebar-item <?php echo $page == 'dashboard' ? 'active' : ''; ?>">
                 <i class="fas fa-tachometer-alt"></i> ໜ້າຫຼັກ
             </a>
+            <!-- <a href="<?php echo htmlspecialchars(rtrim(APP_BASE_URL, '/') . '/pos.php', ENT_QUOTES, 'UTF-8'); ?>" class="sidebar-item">
+                <i class="fas fa-cash-register"></i> POS - ເບີກອຸປະກອນ
+            </a> -->
             <a href="?admin=items" class="sidebar-item <?php echo $page == 'items' ? 'active' : ''; ?>">
                 <i class="fas fa-boxes"></i> ອຸປະກອນທັງໝົດ
+            </a>
+            <a href="?admin=fixed_assets" class="sidebar-item <?php echo $page == 'fixed_assets' ? 'active' : ''; ?>">
+                <i class="fas fa-building"></i> ອຸປະກອນທີ່ເປັນ ຊຄທ
             </a>
             <a href="?admin=categories" class="sidebar-item flex items-center justify-between <?php echo $page == 'categories' ? 'active' : ''; ?>">
                 <div class="flex items-center">
@@ -630,6 +643,7 @@ if ($page === 'items' && isset($_GET['get_blob'])) {
         ?>
     </div>
     
+    <script src="<?php echo htmlspecialchars(rtrim(APP_BASE_URL, '/') . '/assets/js/print.js', ENT_QUOTES, 'UTF-8'); ?>"></script>
     <script>
         function toggleSidebar() {
             document.getElementById('sidebar').classList.toggle('open');

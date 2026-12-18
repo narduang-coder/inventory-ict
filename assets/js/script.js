@@ -332,7 +332,7 @@ function printElement(elementId) {
     const originalContents = document.body.innerHTML;
     
     document.body.innerHTML = element.innerHTML;
-    window.print();
+    window.printCurrentWindow();
     document.body.innerHTML = originalContents;
     window.location.reload();
 }

@@ -8,6 +8,7 @@ $user_department = $_SESSION['department'] ?? '';
 
 $message = '';
 $message_type = '';
+$posSuccess = false;
 
 // ============================================================
 // 1. PROCESS: ສ້າງຂໍ້ມູນ ຊຄທ (department_assets)
@@ -209,6 +210,106 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     }
 }
 
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'pos_checkout') {
+    requirePostCsrf();
+
+    $taken_by = trim($_POST['pos_taken_by'] ?? '');
+    $destination = trim($_POST['pos_destination'] ?? '');
+    $note = trim($_POST['pos_note'] ?? '');
+    $rawCart = json_decode($_POST['pos_cart'] ?? '', true);
+    $cart = [];
+
+    if ($user_department === '') {
+        $message = 'ບໍ່ພົບຂໍ້ມູນພະແນກຜູ້ໃຊ້';
+        $message_type = 'error';
+    } elseif ($taken_by === '') {
+        $message = 'ກະລຸນາປ້ອນຊື່ຜູ້ນຳໃຊ້';
+        $message_type = 'warning';
+    } elseif (!is_array($rawCart) || count($rawCart) > 100) {
+        $message = 'ຂໍ້ມູນກະຕ່າບໍ່ຖືກຕ້ອງ';
+        $message_type = 'error';
+    } else {
+        foreach ($rawCart as $line) {
+            if (!is_array($line)) {
+                $message = 'ລາຍການສິນຄ້າໃນກະຕ່າບໍ່ຖືກຕ້ອງ';
+                $message_type = 'error';
+                break;
+            }
+            $assetId = filter_var($line['asset_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            $quantity = filter_var($line['quantity'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            if (!$assetId || !$quantity) {
+                $message = 'ລາຍການສິນຄ້າໃນກະຕ່າບໍ່ຖືກຕ້ອງ';
+                $message_type = 'error';
+                break;
+            }
+            $cart[$assetId] = ($cart[$assetId] ?? 0) + $quantity;
+        }
+
+        if ($message === '' && (count($cart) === 0 || count($cart) > 100)) {
+            $message = 'ກະລຸນາເພີ່ມສິນຄ້າ 1-100 ລາຍການໃສ່ກະຕ່າ';
+            $message_type = 'warning';
+        }
+    }
+
+    if ($message === '') {
+        try {
+            $pdo->beginTransaction();
+            $assetStmt = $pdo->prepare("
+                SELECT da.id, da.current_qty, da.asset_code, i.name
+                FROM department_assets da
+                INNER JOIN items i ON da.item_id = i.id
+                WHERE da.id = ? AND da.department = ?
+                FOR UPDATE
+            ");
+            $movementStmt = $pdo->prepare("
+                INSERT INTO asset_movements (asset_id, action_type, quantity, taken_by, destination, note, created_at)
+                VALUES (?, 'use', ?, ?, ?, ?, NOW())
+            ");
+            $updateStmt = $pdo->prepare("
+                UPDATE department_assets
+                SET current_qty = current_qty - ?
+                WHERE id = ? AND department = ? AND current_qty >= ?
+            ");
+
+            foreach ($cart as $assetId => $quantity) {
+                $assetStmt->execute([$assetId, $user_department]);
+                $asset = $assetStmt->fetch(PDO::FETCH_ASSOC);
+                if (!$asset || (int)$asset['current_qty'] < $quantity) {
+                    $message = $asset
+                        ? "ອຸປະກອນ {$asset['name']} [{$asset['asset_code']}] ມີຈຳນວນຄົງເຫຼືອບໍ່ພໍ (" . (int)$asset['current_qty'] . ')'
+                        : 'ບໍ່ພົບອຸປະກອນໃນພະແນກຂອງທ່ານ';
+                    $message_type = 'error';
+                    break;
+                }
+
+                $movementStmt->execute([$assetId, $quantity, $taken_by, $destination, $note]);
+                $updateStmt->execute([$quantity, $assetId, $user_department, $quantity]);
+                if ($updateStmt->rowCount() !== 1) {
+                    $message = "ຈຳນວນຄົງເຫຼືອຂອງ {$asset['name']} ປ່ຽນແປງ ກະລຸນາລອງໃໝ່";
+                    $message_type = 'error';
+                    break;
+                }
+            }
+
+            if ($message !== '') {
+                $pdo->rollBack();
+            } else {
+                $pdo->commit();
+                $message = 'ບັນທຶກການເບີກຈ່າຍ POS ສຳເລັດ';
+                $message_type = 'success';
+                $posSuccess = true;
+            }
+        } catch (PDOException $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            error_log('User TSG POS checkout failed: ' . $e->getMessage() . ' | department=' . $user_department . ' | user_id=' . $user_id);
+            $message = 'ບັນທຶກການເບີກບໍ່ສຳເລັດ ກະລຸນາລອງໃໝ່';
+            $message_type = 'error';
+        }
+    }
+}
+
 // ============================================================
 // 3. FETCH DATA
 // ============================================================
@@ -274,6 +375,7 @@ try {
                 da.created_at,
                 i.name AS item_name, 
                 i.item_code AS sys_item_code, 
+                i.barcode,
                 i.unit,
                 c.cate_name AS category_name
             FROM department_assets da
@@ -357,9 +459,13 @@ try {
             Swal.fire({
                 icon: '<?php echo htmlspecialchars($message_type); ?>',
                 title: '<?php echo $message_type === "success" ? "ສຳເລັດ!" : ($message_type === "warning" ? "ແຈ້ງເຕືອນ" : "ເກີດຂໍ້ຜິດພາດ"); ?>',
-                text: '<?php echo htmlspecialchars($message, ENT_QUOTES); ?>',
+                text: <?php echo json_encode($message, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP); ?>,
                 confirmButtonColor: '#002B66',
                 timer: 3000
+            }).then(function() {
+                <?php if ($posSuccess): ?>
+                    window.location.replace(window.location.href);
+                <?php endif; ?>
             });
         });
     </script>
@@ -477,6 +583,56 @@ try {
         </div>
     </div>
 </div>
+
+<section class="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm mb-8">
+    <div class="flex items-center gap-3 pb-4 mb-4 border-b border-slate-100">
+        <span class="p-3 bg-emerald-50 text-emerald-600 rounded-xl text-xl"><i class="fas fa-cash-register"></i></span>
+        <div>
+            <h2 class="text-base font-bold text-slate-800">POS - ເບີກອຸປະກອນປະຈຳພະແນກ</h2>
+            <p class="text-xs text-slate-500">ສະແກນ Barcode ຫຼືລະຫັດ ຊຄທ ເພື່ອຈັດອຸປະກອນໃສ່ກະຕ່າ</p>
+        </div>
+    </div>
+    <form id="userPosForm" method="POST" class="space-y-4">
+        <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars(generateCSRFToken()); ?>">
+        <input type="hidden" name="action" value="pos_checkout">
+        <input type="hidden" name="pos_cart" id="userPosCartData">
+        <datalist id="userPosSuggestions"></datalist>
+        <div class="flex flex-col sm:flex-row gap-2">
+            <input type="text" id="userPosScan" list="userPosSuggestions" autocomplete="off" placeholder="ສະແກນ Barcode / ລະຫັດ ຊຄທ..." class="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-emerald-500">
+            <button type="button" id="userPosAdd" class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-semibold">
+                <i class="fas fa-plus mr-1"></i> ເພີ່ມໃສ່ກະຕ່າ
+            </button>
+        </div>
+        <div class="overflow-x-auto border border-slate-200 rounded-xl">
+            <table class="w-full text-sm text-left">
+                <thead class="bg-slate-50 text-xs text-slate-500 uppercase">
+                    <tr>
+                        <th class="p-3">ອຸປະກອນ / ລະຫັດ ຊຄທ</th>
+                        <th class="p-3">Barcode</th>
+                        <th class="p-3 text-right">ຄົງເຫຼືອ</th>
+                        <th class="p-3 text-center">ຈຳນວນ</th>
+                        <th class="p-3 text-center">ຈັດການ</th>
+                    </tr>
+                </thead>
+                <tbody id="userPosCart" class="divide-y divide-slate-100">
+                    <tr><td colspan="5" class="p-6 text-center text-slate-400">ສະແກນ Barcode ເພື່ອເພີ່ມລາຍການ</td></tr>
+                </tbody>
+            </table>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <input type="text" name="pos_taken_by" required placeholder="ຊື່ຜູ້ນຳໃຊ້ *" class="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-emerald-500">
+            <input type="text" name="pos_destination" placeholder="ສະຖານທີ່ / ໂຄງການ" class="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-emerald-500">
+            <input type="text" name="pos_note" placeholder="ໝາຍເຫດ" class="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-emerald-500">
+        </div>
+        <div class="flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-slate-100 pt-4">
+            <span id="userPosCount" class="text-sm font-semibold text-slate-600">0 ລາຍການ</span>
+            <button type="submit" id="userPosSubmit" class="w-full sm:w-auto px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold">
+                <i class="fas fa-check mr-1"></i> ຢືນຢັນການເບີກ
+            </button>
+        </div>
+    </form>
+    <script type="application/json" id="userPosAssets"><?php echo json_encode($my_assets, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP); ?></script>
+</section>
 
 <!-- Data Tables Section -->
 <div class="space-y-6">
@@ -759,3 +915,4 @@ function validateMovement() {
     return true;
 }
 </script>
+<script src="<?php echo htmlspecialchars(rtrim(APP_BASE_URL, '/') . '/assets/js/user_tsg_pos.js', ENT_QUOTES, 'UTF-8'); ?>"></script>

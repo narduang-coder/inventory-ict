@@ -8,6 +8,33 @@ checkRole(['admin']);
 
 $current_user_id = $_SESSION['user_id'] ?? 1;
 
+// Keep fixed-asset issuance history and current assignment in fixed_assets.
+try {
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS fixed_asset_history (
+            id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            fixed_asset_id INT UNSIGNED NOT NULL,
+            action_type VARCHAR(30) NOT NULL,
+            reference_no VARCHAR(60) NULL,
+            item_id INT UNSIGNED NULL,
+            issued_to VARCHAR(200) NULL,
+            department VARCHAR(200) NULL,
+            location VARCHAR(200) NULL,
+            head_unit VARCHAR(200) NULL,
+            quantity INT UNSIGNED NOT NULL DEFAULT 1,
+            remark TEXT NULL,
+            created_by INT UNSIGNED NULL,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            KEY idx_fixed_asset_history_asset (fixed_asset_id),
+            KEY idx_fixed_asset_history_action (action_type),
+            KEY idx_fixed_asset_history_created (created_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    ");
+} catch (PDOException $e) {
+    error_log('Fixed asset history table setup failed: ' . $e->getMessage());
+}
+
 // ------------------------------------------------------------
 // 1. HANDLER: ເບີກອຸປະກອນ (Manual Issue)
 // ------------------------------------------------------------
@@ -42,6 +69,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_create_issuanc
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?, ?, NOW())
                 ");
                 $stIss->execute([$issue_code, $asset_code, $item_id, $issued_to, $department, $qty, $issue_date, $return_date, $remark, $current_user_id]);
+
+                if ($asset_code !== '') {
+                    $stFixedAsset = $pdo->prepare(
+                        'SELECT id, location, head_unit FROM fixed_assets
+                         WHERE is_active = 1 AND asset_tag = ? LIMIT 1'
+                    );
+                    $stFixedAsset->execute([$asset_code]);
+                    $fixedAsset = $stFixedAsset->fetch(PDO::FETCH_ASSOC);
+                    if ($fixedAsset) {
+                        $stUpdateFixedAsset = $pdo->prepare(
+                            'UPDATE fixed_assets
+                             SET custodian = ?, department = ?, location = COALESCE(location, ?), updated_at = CURRENT_TIMESTAMP
+                             WHERE id = ? AND is_active = 1'
+                        );
+                        $stUpdateFixedAsset->execute([$issued_to, $department, $department, (int)$fixedAsset['id']]);
+
+                        $stHistory = $pdo->prepare(
+                            'INSERT INTO fixed_asset_history
+                             (fixed_asset_id, action_type, reference_no, item_id, issued_to, department, location, head_unit, quantity, remark, created_by)
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                        );
+                        $stHistory->execute([
+                            (int)$fixedAsset['id'], 'issued', $issue_code, $item_id, $issued_to, $department,
+                            $fixedAsset['location'] ?? null, $fixedAsset['head_unit'] ?? null, $qty, $remark, $current_user_id
+                        ]);
+                    }
+                }
 
                 $stUpdate = $pdo->prepare("UPDATE items SET quantity = quantity - ? WHERE id = ?");
                 $stUpdate->execute([$qty, $item_id]);
@@ -108,6 +162,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_transfer_item'
                     WHERE id = ?
                 ");
                 $stUpIss->execute([$to_department, $to_department, $issuance_id]);
+
+                $stIssRecord = $pdo->prepare(
+                    'SELECT asset_code, quantity, issued_to, remark FROM item_issuances WHERE id = ? LIMIT 1'
+                );
+                $stIssRecord->execute([$issuance_id]);
+                $issuanceRecord = $stIssRecord->fetch(PDO::FETCH_ASSOC);
+                $assetCode = trim($issuanceRecord['asset_code'] ?? '');
+                if ($assetCode !== '') {
+                    $stFixedAsset = $pdo->prepare(
+                        'SELECT id, location, head_unit FROM fixed_assets
+                         WHERE is_active = 1 AND asset_tag = ? LIMIT 1'
+                    );
+                    $stFixedAsset->execute([$assetCode]);
+                    $fixedAsset = $stFixedAsset->fetch(PDO::FETCH_ASSOC);
+                    if ($fixedAsset) {
+                        $stUpdateFixedAsset = $pdo->prepare(
+                            'UPDATE fixed_assets SET department = ?, updated_at = CURRENT_TIMESTAMP
+                             WHERE id = ? AND is_active = 1'
+                        );
+                        $stUpdateFixedAsset->execute([$to_department, (int)$fixedAsset['id']]);
+                        $stHistory = $pdo->prepare(
+                            'INSERT INTO fixed_asset_history
+                             (fixed_asset_id, action_type, reference_no, item_id, issued_to, department, location, head_unit, quantity, remark, created_by)
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                        );
+                        $stHistory->execute([
+                            (int)$fixedAsset['id'], 'transferred', $transfer_code, $item_id,
+                            $issuanceRecord['issued_to'] ?? null, $to_department,
+                            $fixedAsset['location'] ?? null, $fixedAsset['head_unit'] ?? null,
+                            (int)($issuanceRecord['quantity'] ?? 1),
+                            $remark !== '' ? $remark : ($issuanceRecord['remark'] ?? null),
+                            $current_user_id
+                        ]);
+                    }
+                }
             }
 
             $stUpItem = $pdo->prepare("UPDATE items SET dept_id = ? WHERE id = ?");
@@ -191,114 +280,54 @@ $allItems = $pdo->query("SELECT i.id, i.name, i.item_code, i.serial_number, i.ba
                          ORDER BY i.name ASC")->fetchAll(PDO::FETCH_ASSOC);
 $itemCategories = $pdo->query("SELECT cate_id, cate_name FROM category ORDER BY cate_name ASC")->fetchAll(PDO::FETCH_ASSOC);
 $allDepartments = $pdo->query("SELECT id, dept_name FROM departments ORDER BY dept_name ASC")->fetchAll(PDO::FETCH_ASSOC);
-
-if (isset($_GET['export']) && in_array($_GET['export'] ?? '', ['csv', 'excel', 'pdf'], true)) {
-    $exportType = $_GET['export'];
-    $token = $_GET['token'] ?? '';
-    if (!verifyCSRFToken($token)) {
-        http_response_code(403);
-        exit('Unauthorized access');
-    }
-
-    $exportSql = $sqlIssuances;
-    $exportStmt = $pdo->prepare($exportSql);
-    $exportStmt->execute($params);
-    $rows = $exportStmt->fetchAll(PDO::FETCH_ASSOC);
-
-    $filename = 'issuance_export_' . date('Y-m-d');
-
-    if ($exportType === 'csv') {
-        header('Content-Type: text/csv; charset=utf-8');
-        header('Content-Disposition: attachment; filename=' . $filename . '.csv');
-        header('Pragma: no-cache');
-        header('Expires: 0');
-
-        $output = fopen('php://output', 'w');
-        fwrite($output, "\xEF\xBB\xBF");
-        fputcsv($output, ['Issue Code', 'Asset Code', 'Item Name', 'Category', 'Item Code', 'Serial Number', 'Issued To', 'Department', 'Issue Date', 'Expected Return Date', 'Status', 'Quantity', 'Unit', 'Created By', 'Remark']);
-
-        foreach ($rows as $row) {
-            fputcsv($output, [
-                $row['issue_code'] ?? '',
-                $row['display_asset_code'] ?? $row['asset_code'] ?? '',
-                $row['item_name'] ?? '',
-                $row['category_name'] ?? '',
-                $row['item_code'] ?? '',
-                $row['serial_number'] ?? '',
-                $row['issued_to'] ?? '',
-                $row['department'] ?? '',
-                $row['issue_date'] ?? '',
-                $row['expected_return_date'] ?? '',
-                $row['status'] ?? '',
-                $row['quantity'] ?? '',
-                $row['unit'] ?? '',
-                $row['approver_name'] ?? '',
-                $row['remark'] ?? '',
-            ]);
-        }
-        fclose($output);
-        exit;
-    }
-
-    if ($exportType === 'excel') {
-        header('Content-Type: application/vnd.ms-excel; charset=utf-8');
-        header('Content-Disposition: attachment; filename=' . $filename . '.xls');
-        echo "<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:x='urn:schemas-microsoft-com:office:excel' xmlns='http://www.w3.org/TR/REC-html40'>\n";
-        echo "<meta charset='UTF-8'>\n";
-        echo "<table border='1'>\n";
-        echo "<tr><th>Issue Code</th><th>Asset Code</th><th>Item Name</th><th>Category</th><th>Item Code</th><th>Serial Number</th><th>Issued To</th><th>Department</th><th>Issue Date</th><th>Expected Return Date</th><th>Status</th><th>Quantity</th><th>Unit</th><th>Created By</th><th>Remark</th></tr>\n";
-
-        foreach ($rows as $row) {
-            echo '<tr>';
-            foreach ([
-                $row['issue_code'] ?? '',
-                $row['display_asset_code'] ?? $row['asset_code'] ?? '',
-                $row['item_name'] ?? '',
-                $row['category_name'] ?? '',
-                $row['item_code'] ?? '',
-                $row['serial_number'] ?? '',
-                $row['issued_to'] ?? '',
-                $row['department'] ?? '',
-                $row['issue_date'] ?? '',
-                $row['expected_return_date'] ?? '',
-                $row['status'] ?? '',
-                $row['quantity'] ?? '',
-                $row['unit'] ?? '',
-                $row['approver_name'] ?? '',
-                $row['remark'] ?? '',
-            ] as $cell) {
-                echo '<td>' . htmlspecialchars((string) $cell, ENT_QUOTES, 'UTF-8') . '</td>';
-            }
-            echo '</tr>';
-        }
-
-        echo "</table></html>\n";
-        exit;
-    }
-
-    header('Content-Type: text/html; charset=utf-8');
-    header('Content-Disposition: inline; filename=' . $filename . '.pdf');
-    echo '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Issuance Export</title><style>body{font-family:Arial,sans-serif;margin:24px;color:#111}table{border-collapse:collapse;width:100%;font-size:12px}th,td{border:1px solid #d1d5db;padding:8px;text-align:left;vertical-align:top}th{background:#f3f4f6}h2{margin-bottom:16px}.print-actions{display:none}@media print{body{margin:0}.print-actions{display:none}}</style></head><body>';
-    echo '<h2>Issuance Report</h2>';
-    echo '<table><thead><tr><th>Issue Code</th><th>Asset Code</th><th>Item Name</th><th>Category</th><th>Issued To</th><th>Department</th><th>Issue Date</th><th>Status</th><th>Qty</th></tr></thead><tbody>';
-    foreach ($rows as $row) {
-        echo '<tr>';
-        echo '<td>' . htmlspecialchars($row['issue_code'] ?? '', ENT_QUOTES, 'UTF-8') . '</td>';
-        echo '<td>' . htmlspecialchars($row['display_asset_code'] ?? $row['asset_code'] ?? '', ENT_QUOTES, 'UTF-8') . '</td>';
-        echo '<td>' . htmlspecialchars($row['item_name'] ?? '', ENT_QUOTES, 'UTF-8') . '</td>';
-        echo '<td>' . htmlspecialchars($row['category_name'] ?? '', ENT_QUOTES, 'UTF-8') . '</td>';
-        echo '<td>' . htmlspecialchars($row['issued_to'] ?? '', ENT_QUOTES, 'UTF-8') . '</td>';
-        echo '<td>' . htmlspecialchars($row['department'] ?? '', ENT_QUOTES, 'UTF-8') . '</td>';
-        echo '<td>' . htmlspecialchars($row['issue_date'] ?? '', ENT_QUOTES, 'UTF-8') . '</td>';
-        echo '<td>' . htmlspecialchars($row['status'] ?? '', ENT_QUOTES, 'UTF-8') . '</td>';
-        echo '<td>' . htmlspecialchars((string)($row['quantity'] ?? ''), ENT_QUOTES, 'UTF-8') . '</td>';
-        echo '</tr>';
-    }
-    echo '</tbody></table>';
-    echo '<script>window.print();</script>';
-    echo '</body></html>';
-    exit;
+$assetHistorySearch = trim($_GET['asset_history_search'] ?? '');
+$assetHistoryDepartment = trim($_GET['asset_history_department'] ?? '');
+$assetHistoryDateFrom = trim($_GET['asset_history_date_from'] ?? '');
+$assetHistoryDateTo = trim($_GET['asset_history_date_to'] ?? '');
+$assetHistoryPage = max(1, (int)($_GET['asset_history_page'] ?? 1));
+$assetHistoryPerPage = 15;
+$assetHistoryParams = [];
+$assetHistoryConditions = [];
+if ($assetHistorySearch !== '') {
+    $assetHistoryConditions[] = "(fa.asset_tag LIKE ? OR fa.name LIKE ? OR h.action_type LIKE ?
+        OR h.issued_to LIKE ? OR h.department LIKE ? OR h.reference_no LIKE ?
+        OR h.location LIKE ? OR h.remark LIKE ?)";
+    $assetHistoryParams = array_fill(0, 8, '%' . $assetHistorySearch . '%');
 }
+if ($assetHistoryDepartment !== '') {
+    $assetHistoryConditions[] = "h.department = ?";
+    $assetHistoryParams[] = $assetHistoryDepartment;
+}
+if ($assetHistoryDateFrom !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $assetHistoryDateFrom)) {
+    $assetHistoryConditions[] = "DATE(h.created_at) >= ?";
+    $assetHistoryParams[] = $assetHistoryDateFrom;
+}
+if ($assetHistoryDateTo !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $assetHistoryDateTo)) {
+    $assetHistoryConditions[] = "DATE(h.created_at) <= ?";
+    $assetHistoryParams[] = $assetHistoryDateTo;
+}
+$assetHistoryWhere = $assetHistoryConditions ? ' WHERE ' . implode(' AND ', $assetHistoryConditions) : '';
+
+$assetHistoryCountStmt = $pdo->prepare(
+    'SELECT COUNT(*) FROM fixed_asset_history h
+     LEFT JOIN fixed_assets fa ON fa.id = h.fixed_asset_id' . $assetHistoryWhere
+);
+$assetHistoryCountStmt->execute($assetHistoryParams);
+$assetHistoryTotal = (int)$assetHistoryCountStmt->fetchColumn();
+$assetHistoryPages = max(1, (int)ceil($assetHistoryTotal / $assetHistoryPerPage));
+$assetHistoryPage = min($assetHistoryPage, $assetHistoryPages);
+$assetHistoryOffset = ($assetHistoryPage - 1) * $assetHistoryPerPage;
+
+$assetHistoryStmt = $pdo->prepare(
+    'SELECT h.*, fa.asset_tag, fa.name AS asset_name, u.fullname AS creator_name
+     FROM fixed_asset_history h
+     LEFT JOIN fixed_assets fa ON fa.id = h.fixed_asset_id
+     LEFT JOIN users u ON u.id = h.created_by' .
+    $assetHistoryWhere .
+    ' ORDER BY h.created_at DESC, h.id DESC LIMIT ' . $assetHistoryPerPage . ' OFFSET ' . $assetHistoryOffset
+);
+$assetHistoryStmt->execute($assetHistoryParams);
+$assetHistory = $assetHistoryStmt->fetchAll(PDO::FETCH_ASSOC);
 ?>
 
 <div class="space-y-8">
@@ -313,183 +342,108 @@ if (isset($_GET['export']) && in_array($_GET['export'] ?? '', ['csv', 'excel', '
         </div>
     </div>
 
-    <div class="card overflow-hidden bg-white rounded-xl shadow-sm border">
-        <div class="p-4 bg-gray-50 border-b flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <h3 class="font-bold text-gray-800 flex items-center gap-2">
-                <i class="fas fa-list-check text-indigo-600"></i>
-                ປະຫວັດການເບີກ ແລະ ຍົກຍ້າຍອຸປະກອນທັງໝົດ
-            </h3>
+</div>
 
-            <form method="GET" action="" class="flex items-center gap-2 w-full md:w-auto flex-wrap justify-end">
-                <input type="hidden" name="admin" value="issuance">
-                <div class="relative w-full md:w-80">
-                    <input type="text" 
-                           name="search" 
-                           value="<?php echo htmlspecialchars($search); ?>" 
-                           placeholder="ຄົ້ນຫາ (ລະຫັດເບີກ, ລະຫັດ ຊຄທ
-                           , ຊື່, SN, ພະແນກ)..." 
-                           class="w-full pl-9 pr-4 py-2 text-sm border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none">
-                    <i class="fas fa-search absolute left-3 top-2.5 text-gray-400"></i>
-                </div>
-                <select name="category" onchange="this.form.submit()" class="px-3 py-2 text-sm border rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none">
-                    <option value="0">-- ທຸກໝວດໝູ່ --</option>
-                    <?php foreach ($itemCategories as $category): ?>
-                        <option value="<?php echo (int)$category['cate_id']; ?>" <?php echo $categoryFilter === (int)$category['cate_id'] ? 'selected' : ''; ?>>
-                            <?php echo htmlspecialchars($category['cate_name']); ?>
-                        </option>
-                    <?php endforeach; ?>
-                </select>
-                <button type="submit" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium transition-colors">
-                    ຄົ້ນຫາ
-                </button>
-                <?php if (!empty($search)): ?>
-                    <a href="?admin=issuance" class="px-3 py-2 bg-gray-200 hover:bg-gray-300 text-gray-700 rounded-lg text-sm transition-colors" title="ລ້າງການຄົ້ນຫາ">
-                        <i class="fas fa-times"></i>
-                    </a>
-                <?php endif; ?>
-                <div class="flex items-center gap-2 ml-1">
-                    <button type="button" onclick="exportIssuance('csv')" class="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold transition-colors">
-                        <i class="fas fa-file-csv"></i> CSV
-                    </button>
-                    <button type="button" onclick="exportIssuance('excel')" class="px-3 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg text-xs font-semibold transition-colors">
-                        <i class="fas fa-file-excel"></i> Excel
-                    </button>
-                    <button type="button" onclick="exportIssuance('pdf')" class="px-3 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-semibold transition-colors">
-                        <i class="fas fa-file-pdf"></i> PDF
-                    </button>
-                </div>
-            </form>
-        </div>
-
-        <div class="overflow-x-auto">
-            <table class="w-full text-left border-collapse">
-                <thead>
-                    <tr class="bg-gray-50 text-xs text-gray-500 uppercase font-semibold border-b">
-                        <th class="p-4">ລະຫັດອ້າງອີງ / ວັນທີ</th>
-                        <th class="p-4">ລະຫັດ ຊຄທ  </th>
-                        <th class="p-4">ອຸປະກອນ</th>
-                        <th class="p-4">ໝວດໝູ່</th>
-                        <th class="p-4">SERIAL NUMBER</th>
-                        <th class="p-4">ຜູ້ຮັບເບີກ / ພະແນກ</th>
-                        <th class="p-4">ວັນທີກົດ / ຜູ້ອະນຸມັດ</th>
-                        <th class="p-4 text-center">ຈຳນວນເບີກ</th>
-                        <th class="p-4 text-center">ສະຖານະ</th>
-                        <th class="p-4 text-center">ຈັດການ</th>
-                    </tr>
-                </thead>
-                <tbody class="divide-y divide-gray-100 text-sm">
-                    <?php if (!empty($issuances)): ?>
-                        <?php foreach ($issuances as $row): 
-                            $isOverdue = ($row['status'] === 'issued' && !empty($row['expected_return_date']) && $row['expected_return_date'] < date('Y-m-d'));
-                            $assetCode = $row['display_asset_code'] ?? '';
+<div class="overflow-x-auto rounded-xl border bg-white shadow-sm">
+    <div class="flex flex-col gap-3 border-b bg-gray-50 px-4 py-3 md:flex-row md:items-center md:justify-between">
+        <h2 class="font-bold text-gray-800">
+            <i class="fas fa-clock-rotate-left mr-2 text-indigo-600"></i>ປະຫວັດການເບີກ-ຍ້າຍຄຸກພັນ
+        </h2>
+        <form method="GET" class="flex flex-wrap items-center gap-2">
+            <input type="hidden" name="admin" value="issuance">
+            <select name="asset_history_department"
+                    class="rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                    onchange="this.form.submit()">
+                <option value="">ທຸກພະແນກ</option>
+                <?php foreach ($allDepartments as $department): ?>
+                    <option value="<?php echo htmlspecialchars($department['dept_name'], ENT_QUOTES, 'UTF-8'); ?>"
+                            <?php echo $assetHistoryDepartment === $department['dept_name'] ? 'selected' : ''; ?>>
+                        <?php echo htmlspecialchars($department['dept_name'], ENT_QUOTES, 'UTF-8'); ?>
+                    </option>
+                <?php endforeach; ?>
+            </select>
+            <label class="flex items-center gap-1 text-xs text-gray-600">
+                ຈາກ
+                <input type="date" name="asset_history_date_from"
+                       value="<?php echo htmlspecialchars($assetHistoryDateFrom, ENT_QUOTES, 'UTF-8'); ?>"
+                       class="rounded-lg border border-gray-300 px-2 py-2 text-sm">
+            </label>
+            <label class="flex items-center gap-1 text-xs text-gray-600">
+                ຫາ
+                <input type="date" name="asset_history_date_to"
+                       value="<?php echo htmlspecialchars($assetHistoryDateTo, ENT_QUOTES, 'UTF-8'); ?>"
+                       class="rounded-lg border border-gray-300 px-2 py-2 text-sm">
+            </label>
+            <input type="search" name="asset_history_search"
+                   value="<?php echo htmlspecialchars($assetHistorySearch, ENT_QUOTES, 'UTF-8'); ?>"
+                   placeholder="ຄົ້ນຫາປະຫວັດ..."
+                   class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm md:w-72">
+            <button type="submit" class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700">
+                <i class="fas fa-search mr-1"></i>ຄົ້ນຫາ
+            </button>
+            <?php if ($assetHistorySearch !== '' || $assetHistoryDepartment !== '' || $assetHistoryDateFrom !== '' || $assetHistoryDateTo !== ''): ?>
+                <a href="?admin=issuance" class="rounded-lg border px-3 py-2 text-sm text-gray-600 hover:bg-white">ລ້າງ</a>
+            <?php endif; ?>
+            <button type="button"
+                    onclick="openAssetHistoryPDF()"
+                    class="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700">
+                <i class="fas fa-file-pdf mr-1"></i>PDF
+            </button>
+        </form>
+    </div>
+    <table class="w-full text-left text-sm">
+        <thead class="bg-gray-50 text-gray-600">
+            <tr>
+                <th class="px-4 py-3">ວັນທີ</th>
+                <th class="px-4 py-3">ລະຫັດ ຊຄທ</th>
+                <th class="px-4 py-3">ຊື່ອຸປະກອນ</th>
+                <th class="px-4 py-3">ປະເພດ</th>
+                <th class="px-4 py-3">ຜູ້ນຳໃຊ້</th>
+                <th class="px-4 py-3">ພະແນກ</th>
+                <th class="px-4 py-3">ຈຳນວນ</th>
+                <th class="px-4 py-3">ເລກອ້າງອີງ</th>
+            </tr>
+        </thead>
+        <tbody>
+            <?php foreach ($assetHistory as $history): ?>
+                <tr class="border-t hover:bg-gray-50">
+                    <td class="whitespace-nowrap px-4 py-3"><?php echo date('d/m/Y H:i', strtotime($history['created_at'])); ?></td>
+                    <td class="px-4 py-3 font-mono font-semibold text-blue-700"><?php echo htmlspecialchars($history['asset_tag'] ?: '-', ENT_QUOTES, 'UTF-8'); ?></td>
+                    <td class="px-4 py-3"><?php echo htmlspecialchars($history['asset_name'] ?: '-', ENT_QUOTES, 'UTF-8'); ?></td>
+                    <td class="px-4 py-3">
+                        <?php
+                        $historyLabels = [
+                            'issued' => 'ເບີກ/ຈ່າຍ',
+                            'transferred' => 'ຍ້າຍພະແນກ',
+                            'created' => 'ເພີ່ມຂໍ້ມູນ',
+                            'updated' => 'ແກ້ໄຂຂໍ້ມູນ',
+                            'retired' => 'ລຶບ/ນຳອອກ',
+                        ];
+                        echo htmlspecialchars($historyLabels[$history['action_type']] ?? $history['action_type'], ENT_QUOTES, 'UTF-8');
                         ?>
-                            <tr class="hover:bg-gray-50 <?php echo $row['status'] === 'returned' ? 'bg-green-50/40' : ($row['status'] === 'transferred' ? 'bg-purple-50/30' : ''); ?>">
-                                <td class="p-4">
-                                    <span class="font-mono font-bold text-blue-600 block">#<?php echo htmlspecialchars($row['issue_code']); ?></span>
-                                    <span class="text-xs text-gray-500">📅 <?php echo date('d/m/Y', strtotime($row['issue_date'])); ?></span>
-                                </td>
-                                
-                                <td class="p-4">
-                                    <?php if (!empty($assetCode)): ?>
-                                        <div class="flex flex-wrap gap-1">
-                                            <?php 
-                                            $codes = array_filter(array_map('trim', explode(',', $assetCode)));
-                                            foreach ($codes as $code): 
-                                            ?>
-                                                <span class="inline-flex items-center gap-1 bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded font-mono text-xs font-bold shadow-xs">
-                                                    <i class="fas fa-barcode"></i> <?php echo htmlspecialchars($code); ?>
-                                                </span>
-                                            <?php endforeach; ?>
-                                        </div>
-                                    <?php else: ?>
-                                        <span class="text-amber-600 text-xs font-semibold bg-amber-50 px-2 py-0.5 rounded border border-amber-200 inline-block">
-                                         ຍັງບໍ່ທັນສ້າງ ຊຄທ
-
-                                        </span>
-                                    <?php endif; ?>
-                                </td>
-
-                                <td class="p-4">
-                                    <div class="font-bold text-gray-800"><?php echo htmlspecialchars($row['item_name'] ?? 'ລຶບແລ້ວ'); ?></div>
-                                    <div class="text-xs text-gray-500 font-mono"><?php echo htmlspecialchars($row['item_code'] ?? '-'); ?></div>
-                                </td>
-                                <td class="p-4 text-sm text-gray-600">
-                                    <?php echo htmlspecialchars($row['category_name'] ?? '-'); ?>
-                                </td>
-                                <td class="p-4 font-mono text-xs text-gray-700">
-                                    <?php if (!empty($row['serial_number'])): ?>
-                                        <span class="bg-gray-100 px-2 py-1 rounded border text-gray-800 font-semibold">
-                                            SN: <?php echo htmlspecialchars($row['serial_number']); ?>
-                                        </span>
-                                    <?php else: ?>
-                                        <span class="text-gray-400 italic">-</span>
-                                    <?php endif; ?>
-                                </td>
-                                <td class="p-4">
-                                    <div class="text-xs text-gray-700 font-medium">
-                                        <i class="fas fa-user text-gray-400"></i> <?php echo htmlspecialchars($row['issued_to']); ?>
-                                    </div>
-                                    <div class="text-xs font-bold text-indigo-900 mt-1">
-                                        <?php echo htmlspecialchars($row['department'] ?: 'ບໍ່ລະບຸພະແນກ'); ?>
-                                    </div>
-                                </td>
-                                <td class="p-4 text-xs">
-                                    <div class="text-gray-600 font-medium">
-                                        <i class="fas fa-clock text-gray-400"></i> 
-                                        <?php echo !empty($row['created_at']) ? date('d/m/Y H:i', strtotime($row['created_at'])) : '-'; ?>
-                                    </div>
-                                    <div class="text-gray-500 mt-1">
-                                        <i class="fas fa-user-check text-green-600"></i> 
-                                        <?php echo htmlspecialchars($row['approver_name'] ?? 'ລະບົບ / ບໍ່ລະບຸ'); ?>
-                                    </div>
-                                </td>
-                                <td class="p-4 text-center font-bold text-gray-800">
-                                    <?php echo number_format($row['quantity']); ?> <?php echo htmlspecialchars($row['unit'] ?? ''); ?>
-                                </td>
-                                <td class="p-4 text-center">
-                                    <?php if ($row['status'] === 'transferred'): ?>
-                                        <span class="px-2.5 py-1 text-xs rounded-full bg-purple-100 text-purple-700 font-bold border border-purple-300 inline-flex items-center gap-1">
-                                            <i class="fas fa-right-left"></i> ຍົກຍ້າຍພະແນກ
-                                        </span>
-                                    <?php elseif ($row['status'] === 'returned'): ?>
-                                        <span class="px-2.5 py-1 text-xs rounded-full bg-green-100 text-green-700 font-bold border border-green-300 inline-flex items-center gap-1">
-                                            <i class="fas fa-check-circle"></i> ສົ່ງຄືນແລ້ວ
-                                        </span>
-                                    <?php elseif ($isOverdue): ?>
-                                        <span class="px-2.5 py-1 text-xs rounded-full bg-red-100 text-red-600 font-bold animate-pulse">
-                                             ເກີນກຳນົດ
-                                        </span>
-                                    <?php else: ?>
-                                        <span class="px-2.5 py-1 text-xs rounded-full bg-blue-100 text-blue-700 font-medium">
-                                            ກຳລັງໃຊ້
-                                        </span>
-                                    <?php endif; ?>
-                                </td>
-                                <td class="p-4 text-center">
-                                    <?php if ($row['status'] !== 'returned'): ?>
-                                        <button onclick="openRowTransferModal(<?php echo htmlspecialchars(json_encode($row)); ?>)" 
-                                                class="px-2.5 py-1 bg-purple-50 hover:bg-purple-100 text-purple-700 rounded-lg text-xs font-semibold border border-purple-200 transition flex items-center gap-1 mx-auto">
-                                            <i class="fas fa-right-left"></i> ຍົກຍ້າຍ
-                                        </button>
-                                    <?php else: ?>
-                                        <span class="text-gray-300 text-xs">-</span>
-                                    <?php endif; ?>
-                                </td>
-                            </tr>
-                        <?php endforeach; ?>
-                    <?php else: ?>
-                        <tr>
-                            <td colspan="10" class="p-8 text-center text-gray-400">
-                                <?php if (!empty($search)): ?>
-                                    ບໍ່ພົບຂໍ້ມູນທີ່ກົງກັບຄຳຄົ້ນຫາ "<strong><?php echo htmlspecialchars($search); ?></strong>"
-                                <?php else: ?>
-                                    ບໍ່ມີຂໍ້ມູນການເບີກອຸປະກອນ
-                                <?php endif; ?>
-                            </td>
-                        </tr>
-                    <?php endif; ?>
-                </tbody>
-            </table>
+                    </td>
+                    <td class="px-4 py-3"><?php echo htmlspecialchars($history['issued_to'] ?: '-', ENT_QUOTES, 'UTF-8'); ?></td>
+                    <td class="px-4 py-3"><?php echo htmlspecialchars($history['department'] ?: '-', ENT_QUOTES, 'UTF-8'); ?></td>
+                    <td class="px-4 py-3"><?php echo number_format((int)$history['quantity']); ?></td>
+                    <td class="px-4 py-3 font-mono"><?php echo htmlspecialchars($history['reference_no'] ?: '-', ENT_QUOTES, 'UTF-8'); ?></td>
+                </tr>
+            <?php endforeach; ?>
+            <?php if (!$assetHistory): ?>
+                <tr><td colspan="8" class="px-4 py-8 text-center text-gray-500">ຍັງບໍ່ມີປະຫວັດການເບີກ/ຍ້າຍອຸປະກອນ</td></tr>
+            <?php endif; ?>
+        </tbody>
+    </table>
+    <div class="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 text-sm text-gray-600">
+        <span>ທັງໝົດ <?php echo number_format($assetHistoryTotal); ?> ລາຍການ <?php echo $assetHistoryPage; ?>/<?php echo $assetHistoryPages; ?> | 15 ລາຍການ</span>
+        <div class="flex gap-2">
+            <?php if ($assetHistoryPage > 1): ?>
+                <a href="?admin=issuance&amp;asset_history_page=<?php echo $assetHistoryPage - 1; ?>&amp;asset_history_search=<?php echo urlencode($assetHistorySearch); ?>&amp;asset_history_department=<?php echo urlencode($assetHistoryDepartment); ?>&amp;asset_history_date_from=<?php echo urlencode($assetHistoryDateFrom); ?>&amp;asset_history_date_to=<?php echo urlencode($assetHistoryDateTo); ?>"
+                   class="rounded-lg border px-3 py-1.5 hover:bg-gray-50">ກ່ອນໜ້າ</a>
+            <?php endif; ?>
+            <?php if ($assetHistoryPage < $assetHistoryPages): ?>
+                <a href="?admin=issuance&amp;asset_history_page=<?php echo $assetHistoryPage + 1; ?>&amp;asset_history_search=<?php echo urlencode($assetHistorySearch); ?>&amp;asset_history_department=<?php echo urlencode($assetHistoryDepartment); ?>&amp;asset_history_date_from=<?php echo urlencode($assetHistoryDateFrom); ?>&amp;asset_history_date_to=<?php echo urlencode($assetHistoryDateTo); ?>"
+                   class="rounded-lg border px-3 py-1.5 hover:bg-gray-50">ຖັດໄປ</a>
+            <?php endif; ?>
         </div>
     </div>
 </div>
@@ -701,27 +655,32 @@ function filterIssuanceItems(type) {
     });
 }
 function exportIssuance(type) {
-    const searchInput = document.querySelector('input[name="search"]');
-    const searchValue = searchInput ? searchInput.value.trim() : '';
+    void type;
+}
+
+function openAssetHistoryPDF() {
     const token = <?php echo json_encode(generateCSRFToken()); ?>;
     const url = new URL(window.location.href);
     url.searchParams.set('admin', 'issuance');
-    url.searchParams.set('export', type);
+    url.searchParams.set('asset_history_pdf', '1');
     url.searchParams.set('token', token);
-    const categorySelect = document.querySelector('select[name="category"]');
-    if (categorySelect && categorySelect.value !== '0') {
-        url.searchParams.set('category', categorySelect.value);
-    }
-    if (searchValue) {
-        url.searchParams.set('search', searchValue);
-    }
-
-    if (type === 'pdf') {
-        window.open(url.toString(), '_blank');
-        return;
-    }
-
-    window.location.href = url.toString();
+    url.searchParams.set(
+        'asset_history_search',
+        document.querySelector('input[name="asset_history_search"]')?.value.trim() || ''
+    );
+    url.searchParams.set(
+        'asset_history_department',
+        document.querySelector('select[name="asset_history_department"]')?.value || ''
+    );
+    url.searchParams.set(
+        'asset_history_date_from',
+        document.querySelector('input[name="asset_history_date_from"]')?.value || ''
+    );
+    url.searchParams.set(
+        'asset_history_date_to',
+        document.querySelector('input[name="asset_history_date_to"]')?.value || ''
+    );
+    window.open(url.toString(), '_blank');
 }
 
 function closeTransferModal() {

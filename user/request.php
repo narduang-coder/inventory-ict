@@ -147,8 +147,9 @@ if (isset($pdo)) {
                     ມີທັງໝົດ <?php echo count($items); ?> ລາຍການ
                 </span>
             </div>
+            <p class="text-xs text-slate-500 mb-4">ກົດ “ເລືອກ” ເພື່ອເພີ່ມລາຍການ ແລະໃຊ້ປຸ່ມ + / − ເພື່ອປັບຈຳນວນ</p>
 
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 max-h-[550px] overflow-y-auto pr-1">
+            <div id="requestItemsGrid" class="grid grid-cols-1 sm:grid-cols-2 gap-4 pr-1">
                 <?php if (!empty($items) && count($items) > 0): ?>
                     <?php foreach ($items as $item): 
                         // ກວດສອບ Column ຮູບພາບ (ຮອງຮັບ image, image_path, img)
@@ -187,9 +188,16 @@ if (isset($pdo)) {
                                 </div>
                             </div>
 
-                            <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
-                                <label class="text-xs text-slate-500 font-medium">ຈຳນວນເບີກ:</label>
-                                <div class="flex items-center gap-2">
+                            <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+                                <label class="text-xs text-slate-500 font-medium" for="qty_<?php echo (int)$item['id']; ?>">ຈຳນວນເບີກ:</label>
+                                <div class="flex items-center gap-1.5">
+                                    <button type="button"
+                                            class="request-qty-decrease w-8 h-8 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed"
+                                            aria-label="ຫຼຸດຈຳນວນ <?php echo htmlspecialchars($item['name'], ENT_QUOTES); ?>"
+                                            onclick="adjustRequestQty(this, -1)"
+                                            disabled>
+                                        <i class="fas fa-minus text-xs"></i>
+                                    </button>
                                     <input type="number" 
                                            name="qty_input_<?php echo $item['id']; ?>" 
                                            id="qty_<?php echo $item['id']; ?>"
@@ -200,8 +208,16 @@ if (isset($pdo)) {
                                            min="0" 
                                            max="<?php echo (int)$item['quantity']; ?>" 
                                            value="0"
-                                           class="w-20 form-input text-center py-1 font-bold text-slate-700 border border-slate-200 rounded-lg" 
+                                           aria-label="ຈຳນວນເບີກ <?php echo htmlspecialchars($item['name'], ENT_QUOTES); ?>"
+                                           class="w-14 form-input text-center py-1 font-bold text-slate-700 border border-slate-200 rounded-lg"
                                            oninput="handleQtyChange(this)">
+                                    <button type="button"
+                                            class="request-qty-increase inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700"
+                                            aria-label="ເພີ່ມ <?php echo htmlspecialchars($item['name'], ENT_QUOTES); ?>"
+                                            onclick="adjustRequestQty(this, 1)">
+                                        <i class="fas fa-plus text-[10px]"></i>
+                                        <span>ເລືອກ</span>
+                                    </button>
                                 </div>
                             </div>
                         </div>
@@ -212,6 +228,22 @@ if (isset($pdo)) {
                         ບໍ່ພົບອຸປະກອນໃນຄັງ
                     </div>
                 <?php endif; ?>
+            </div>
+            <div id="requestPagination" class="hidden mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
+                <p id="requestPaginationSummary" class="text-xs text-slate-500" aria-live="polite"></p>
+                <div class="flex items-center gap-2">
+                    <button type="button" id="requestPreviousPage" onclick="changeRequestPage(-1)"
+                            class="px-3 py-2 rounded-lg border border-slate-200 text-sm text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                            aria-label="ໄປໜ້າກ່ອນ">
+                        <i class="fas fa-chevron-left mr-1"></i> ກ່ອນໜ້າ
+                    </button>
+                    <span id="requestPageStatus" class="min-w-[5rem] text-center text-sm font-medium text-slate-600"></span>
+                    <button type="button" id="requestNextPage" onclick="changeRequestPage(1)"
+                            class="px-3 py-2 rounded-lg border border-slate-200 text-sm text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                            aria-label="ໄປໜ້າຖັດໄປ">
+                        ຖັດໄປ <i class="fas fa-chevron-right ml-1"></i>
+                    </button>
+                </div>
             </div>
         </div>
     </div>
@@ -261,7 +293,7 @@ if (isset($pdo)) {
             <div class="mt-6 pt-4 border-t border-slate-100">
                 <h4 class="text-xs font-semibold text-slate-600 uppercase mb-3 flex items-center justify-between">
                     <span>ລາຍການທີ່ຈະເບີກ</span>
-                    <span id="selectedCount" class="bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded-full text-[11px]">0 ລາຍການ</span>
+                    <span id="selectedCount" aria-live="polite" class="bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded-full text-[11px]">0 ລາຍການ</span>
                 </h4>
                 
                 <div id="selectedItemsContainer" class="space-y-2 mb-4 max-h-48 overflow-y-auto">
@@ -283,6 +315,8 @@ if (isset($pdo)) {
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 <script>
 let selectedCart = {};
+let requestCurrentPage = 1;
+const REQUEST_ITEMS_PER_PAGE = 10;
 
 function handleQtyChange(inputEl) {
     const id = inputEl.getAttribute('data-id');
@@ -311,13 +345,46 @@ function handleQtyChange(inputEl) {
         qty = 0;
     }
 
+    inputEl.value = qty;
     if (qty > 0) {
         selectedCart[id] = { name: name, qty: qty, unit: unit };
     } else {
         delete selectedCart[id];
     }
-    
+
+    updateRequestItemCard(inputEl);
     renderSelectedList();
+}
+
+function adjustRequestQty(button, change) {
+    const card = button.closest('.item-card');
+    const input = card ? card.querySelector('input[type="number"]') : null;
+    if (!input) return;
+
+    const currentQty = Number.parseInt(input.value, 10) || 0;
+    input.value = String(currentQty + change);
+    handleQtyChange(input);
+}
+
+function updateRequestItemCard(input) {
+    const card = input.closest('.item-card');
+    if (!card) return;
+
+    const quantity = Number.parseInt(input.value, 10) || 0;
+    const decreaseButton = card.querySelector('.request-qty-decrease');
+    const increaseButton = card.querySelector('.request-qty-increase');
+    const increaseLabel = increaseButton.querySelector('span');
+    const isSelected = quantity > 0;
+
+    card.classList.toggle('border-indigo-400', isSelected);
+    card.classList.toggle('bg-indigo-50/40', isSelected);
+    card.classList.toggle('ring-1', isSelected);
+    card.classList.toggle('ring-indigo-200', isSelected);
+    decreaseButton.disabled = !isSelected;
+    increaseButton.disabled = quantity >= Number.parseInt(input.dataset.max, 10);
+    increaseLabel.textContent = isSelected ? '+' : 'ເລືອກ';
+    increaseButton.setAttribute('aria-label', isSelected ? `ເພີ່ມຈຳນວນ ${input.dataset.name}` : `ເລືອກ ${input.dataset.name}`);
+    decreaseButton.setAttribute('aria-label', `ຫຼຸດຈຳນວນ ${input.dataset.name}`);
 }
 
 function renderSelectedList() {
@@ -341,32 +408,51 @@ function renderSelectedList() {
         
         const itemEl = document.createElement('div');
         itemEl.className = 'flex items-center justify-between p-2.5 bg-slate-50 border border-slate-200/80 rounded-xl text-sm';
-        itemEl.innerHTML = `
-            <div class="truncate pr-2">
-                <span class="font-semibold text-slate-700">${item.name}</span>
-            </div>
-            <div class="flex items-center gap-2 flex-shrink-0">
-                <span class="bg-indigo-50 text-indigo-700 font-bold px-2 py-0.5 rounded-lg text-xs">
-                    ${item.qty} ${item.unit}
-                </span>
-                <button type="button" onclick="removeItem('${id}')" class="text-slate-400 hover:text-rose-500 p-1">
-                    <i class="fas fa-xmark"></i>
-                </button>
-            </div>
-        `;
+        const name = document.createElement('span');
+        name.className = 'font-semibold text-slate-700 truncate';
+        name.textContent = item.name;
+
+        const details = document.createElement('div');
+        details.className = 'flex items-center gap-2 flex-shrink-0';
+        const quantity = document.createElement('span');
+        quantity.className = 'bg-indigo-50 text-indigo-700 font-bold px-2 py-0.5 rounded-lg text-xs';
+        quantity.textContent = `${item.qty} ${item.unit}`;
+
+        const removeButton = document.createElement('button');
+        removeButton.type = 'button';
+        removeButton.className = 'text-slate-400 hover:text-rose-500 p-1';
+        removeButton.setAttribute('aria-label', `ຍົກເລີກ ${item.name}`);
+        removeButton.addEventListener('click', () => removeItem(id));
+        const removeIcon = document.createElement('i');
+        removeIcon.className = 'fas fa-xmark';
+        removeButton.appendChild(removeIcon);
+
+        const nameContainer = document.createElement('div');
+        nameContainer.className = 'truncate pr-2';
+        nameContainer.appendChild(name);
+        details.append(quantity, removeButton);
+        itemEl.append(nameContainer, details);
         container.appendChild(itemEl);
 
-        hiddenInputs.innerHTML += `
-            <input type="hidden" name="item_id[]" value="${id}">
-            <input type="hidden" name="quantity[]" value="${item.qty}">
-        `;
+        const itemIdInput = document.createElement('input');
+        itemIdInput.type = 'hidden';
+        itemIdInput.name = 'item_id[]';
+        itemIdInput.value = id;
+        const itemQtyInput = document.createElement('input');
+        itemQtyInput.type = 'hidden';
+        itemQtyInput.name = 'quantity[]';
+        itemQtyInput.value = item.qty;
+        hiddenInputs.append(itemIdInput, itemQtyInput);
     });
 }
 
 function removeItem(id) {
     delete selectedCart[id];
     const qtyInput = document.getElementById(`qty_${id}`);
-    if (qtyInput) qtyInput.value = 0;
+    if (qtyInput) {
+        qtyInput.value = 0;
+        updateRequestItemCard(qtyInput);
+    }
     renderSelectedList();
 }
 
@@ -374,22 +460,57 @@ function filterRequestItems() {
     const searchTerm = document.getElementById('requestSearchInput').value.toLowerCase().trim();
     const selectedCategory = document.getElementById('requestCategoryFilter').value;
     const cards = document.querySelectorAll('.item-card');
-    let visibleCount = 0;
 
     cards.forEach(card => {
         const searchableText = [
             card.dataset.name, card.dataset.code, card.dataset.sn, card.dataset.barcode,
             card.dataset.brand, card.dataset.model, card.dataset.origin, card.dataset.remark
         ].join(' ');
-        const isVisible = searchableText.includes(searchTerm) &&
-            (selectedCategory === 'all' || card.dataset.category === selectedCategory);
-
-        card.classList.toggle('hidden', !isVisible);
-        if (isVisible) visibleCount++;
+        card.dataset.filterMatch = String(searchableText.includes(searchTerm) &&
+            (selectedCategory === 'all' || card.dataset.category === selectedCategory));
     });
 
-    document.getElementById('requestFilterEmpty').classList.toggle('hidden', visibleCount !== 0);
+    requestCurrentPage = 1;
+    updateRequestItemPagination();
 }
+
+function updateRequestItemPagination() {
+    const cards = Array.from(document.querySelectorAll('.item-card'));
+    const matchingCards = cards.filter(card => card.dataset.filterMatch === 'true');
+    const totalPages = Math.ceil(matchingCards.length / REQUEST_ITEMS_PER_PAGE);
+    requestCurrentPage = Math.min(requestCurrentPage, Math.max(totalPages, 1));
+
+    const startIndex = (requestCurrentPage - 1) * REQUEST_ITEMS_PER_PAGE;
+    const endIndex = Math.min(startIndex + REQUEST_ITEMS_PER_PAGE, matchingCards.length);
+    cards.forEach(card => card.classList.add('hidden'));
+    matchingCards.slice(startIndex, endIndex).forEach(card => card.classList.remove('hidden'));
+
+    const emptyMessage = document.getElementById('requestFilterEmpty');
+    emptyMessage.classList.toggle('hidden', matchingCards.length > 0 || cards.length === 0);
+
+    const pagination = document.getElementById('requestPagination');
+    pagination.classList.toggle('hidden', matchingCards.length <= REQUEST_ITEMS_PER_PAGE);
+    document.getElementById('requestPaginationSummary').textContent =
+        matchingCards.length > 0
+            ? `ສະແດງ ${startIndex + 1}-${endIndex} ຈາກ ${matchingCards.length} ລາຍການ`
+            : 'ບໍ່ມີລາຍການ';
+    document.getElementById('requestPageStatus').textContent =
+        `ໜ້າ ${requestCurrentPage} / ${Math.max(totalPages, 1)}`;
+    document.getElementById('requestPreviousPage').disabled = requestCurrentPage <= 1;
+    document.getElementById('requestNextPage').disabled = requestCurrentPage >= totalPages;
+}
+
+function changeRequestPage(change) {
+    const matchingCount = document.querySelectorAll('.item-card[data-filter-match="true"]').length;
+    const totalPages = Math.ceil(matchingCount / REQUEST_ITEMS_PER_PAGE);
+    const nextPage = requestCurrentPage + change;
+    if (nextPage < 1 || nextPage > totalPages) return;
+
+    requestCurrentPage = nextPage;
+    updateRequestItemPagination();
+}
+
+filterRequestItems();
 
 document.getElementById('requestForm').addEventListener('submit', function(e) {
     if (Object.keys(selectedCart).length === 0) {

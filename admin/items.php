@@ -601,25 +601,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $items = [];
 $categories = [];
 $total_usable_stock = 0;
-$itemReportHeader = ['schoolName' => 'ຝ່າຍ ICT', 'logoData' => ''];
 
 if (isset($pdo)) {
     try {
         $categories = $pdo->query("SELECT * FROM category ORDER BY cate_name")->fetchAll(PDO::FETCH_ASSOC);
-
-        try {
-            $reportSettings = $pdo->query("SELECT school_name, logo_path FROM settings LIMIT 1")->fetch(PDO::FETCH_ASSOC) ?: [];
-            $itemReportHeader['schoolName'] = $reportSettings['school_name'] ?? $itemReportHeader['schoolName'];
-            $reportLogoPath = assetPath($reportSettings['logo_path'] ?? '');
-            if ($reportLogoPath !== '' && is_file($reportLogoPath)) {
-                $reportLogoInfo = getimagesize($reportLogoPath);
-                if ($reportLogoInfo && in_array($reportLogoInfo['mime'], ['image/jpeg', 'image/png', 'image/gif', 'image/webp'], true)) {
-                    $itemReportHeader['logoData'] = 'data:' . $reportLogoInfo['mime'] . ';base64,' . base64_encode(file_get_contents($reportLogoPath));
-                }
-            }
-        } catch (Throwable $logoError) {
-            error_log('Admin Items report logo error: ' . $logoError->getMessage());
-        }
 
         $sql = "SELECT i.id, i.item_code, i.serial_number, i.name, i.brand, i.model, i.cate_id, i.unit, 
                        i.quantity, i.min_quantity, i.barcode, i.is_active, i.import_date, i.origin, 
@@ -649,7 +634,7 @@ if (isset($pdo)) {
 <!-- ============================================================ -->
 <div class="mb-6 flex flex-wrap justify-between items-center gap-4">
     <div>
-        <h1 class="text-2xl font-bold text-gray-800">📦 ຈັດການອຸປະກອນທັງໝົດ</h1>
+        <h1 class="text-2xl font-bold text-gray-800">ຈັດການອຸປະກອນທັງໝົດ</h1>
         <p class="text-gray-600">ສະແດງຂໍ້ມູນອຸປະກອນທັງໝົດໃນຄັງ</p>
     </div>
     <div class="flex flex-wrap gap-3">
@@ -659,10 +644,14 @@ if (isset($pdo)) {
         <button onclick="openReceiveExistingModal()" class="bg-amber-500 hover:bg-amber-600 text-white px-4 py-2 rounded-lg font-medium transition shadow-md flex items-center">
             <i class="fas fa-boxes mr-2"></i>ຮັບອຸປະກອນເຂົ້າ
         </button>
-        <button onclick="exportItems()" class="bg-green-500 hover:bg-green-600 text-white px-4 py-2 rounded-lg font-medium transition shadow-md">
+        <?php $itemsCsvExportUrl = appUrl('admin/items_export_csv.php') . '?token=' . rawurlencode(generateCSRFToken()); ?>
+        <a id="itemsCsvExport" href="<?php echo htmlspecialchars($itemsCsvExportUrl, ENT_QUOTES, 'UTF-8'); ?>"
+           data-export-url="<?php echo htmlspecialchars($itemsCsvExportUrl, ENT_QUOTES, 'UTF-8'); ?>"
+           class="bg-green-500 hover:bg-green-600 text-white px-4 py-2 rounded-lg font-medium transition shadow-md"
+           title="ສົ່ງອອກຕາມຜົນການຄົ້ນຫາ ແລະຕົວກອງ">
             <i class="fas fa-file-csv mr-2"></i>CSV
-        </button>
-        <button onclick="exportItemsPDF()" class="bg-rose-600 hover:bg-rose-700 text-white px-4 py-2 rounded-lg font-medium transition shadow-md">
+        </a>
+        <button onclick="filterData(); window.exportItemInventoryPDF(visibleRows, '<?php echo htmlspecialchars(appUrl('admin/items_export_header.php'), ENT_QUOTES, 'UTF-8'); ?>')" class="bg-rose-600 hover:bg-rose-700 text-white px-4 py-2 rounded-lg font-medium transition shadow-md">
             <i class="fas fa-file-pdf mr-2"></i>PDF
         </button>
     </div>
@@ -740,8 +729,8 @@ if ($alert): ?>
                     <th class="text-left py-3 px-4 text-sm font-medium text-gray-500">Service Tax</th>
                     <th class="text-left py-3 px-4 text-sm font-medium text-gray-500">ວັນທີນຳເຂົ້າ / ທີ່ມາ</th>
                     <th class="text-center py-3 px-4 text-sm font-medium text-gray-500">ຈຳນວນລວມ</th>
-                    <th class="text-left py-3 px-4 text-sm font-medium text-gray-500">📝 ໝາຍເຫດ</th>
-                    <th class="text-center py-3 px-4 text-sm font-medium text-gray-500">📝 ປະຫວັດແກ້ໄຂ</th>
+                    <th class="text-left py-3 px-4 text-sm font-medium text-gray-500"> ໝາຍເຫດ</th>
+                    <th class="text-center py-3 px-4 text-sm font-medium text-gray-500"> ປະຫວັດແກ້ໄຂ</th>
                     <th class="text-center py-3 px-4 text-sm font-medium text-gray-500">QR Code</th>
                     <th class="text-center py-3 px-4 text-sm font-medium text-gray-500">ຈັດການ</th>
                 </tr>
@@ -854,11 +843,12 @@ if ($alert): ?>
                                     <?php echo htmlspecialchars($item['name']); ?>
                                 </a>
                                 <?php if (!empty($brand) || !empty($model)): ?>
-                                    <div class="text-xs text-gray-500">🏷️ <?php echo htmlspecialchars($brand); ?> <?php echo !empty($model) ? "({$model})" : ''; ?></div>
+                                    <div class="text-xs text-gray-500">service tax <?php echo htmlspecialchars($brand); ?> <?php echo !empty($model) ? "({$model})" : ''; ?></div>
                                 <?php endif; ?>
-                                <?php if ($stockStatus): ?>
+                                    <!-- ສະຖານະອຸປະກອນ -->
+                                <?php if ($stockStatus): ?> 
                                     <span class="text-[10px] px-2 py-0.5 rounded-full mt-0.5 inline-block <?php echo $isOut ? 'bg-red-100 text-red-600' : 'bg-yellow-100 text-yellow-600'; ?>">
-                                        <?php echo $stockStatus; ?>
+                                     <?php echo $stockStatus; ?>
                                     </span>
                                 <?php endif; ?>
                             </td>
@@ -887,7 +877,7 @@ if ($alert): ?>
 
                             <td class="py-3 px-4 text-xs text-gray-600 max-w-[150px]">
                                 <?php if (!empty($remark)): ?>
-                                    <span class="bg-gray-100 text-gray-700 px-2 py-1 rounded border block truncate">
+                                    <span title="<?php echo htmlspecialchars($remark, ENT_QUOTES, 'UTF-8'); ?>" class="bg-gray-100 text-gray-700 px-2 py-1 rounded border block truncate">
                                         <?php echo htmlspecialchars($remark); ?>
                                     </span>
                                 <?php else: ?>
@@ -1198,6 +1188,19 @@ if ($alert): ?>
             <input type="hidden" name="csrf_token" value="<?php echo generateCSRFToken(); ?>">
             
             <div class="mb-4">
+                <label for="existing_barcode_scan" class="block text-sm font-medium text-gray-700 mb-1">
+                    <i class="fas fa-barcode text-amber-500 mr-1"></i>ສະແກນ Barcode ເພື່ອເລືອກອຸປະກອນ
+                </label>
+                <div class="flex gap-2">
+                    <input type="text" id="existing_barcode_scan" class="form-input font-mono" placeholder="ສະແກນ ຫຼື ພິມ Barcode ແລ້ວກົດ Enter" autocomplete="off">
+                    <button type="button" onclick="findExistingItemByBarcode()" class="shrink-0 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-lg transition" aria-label="ຄົ້ນຫາ Barcode">
+                        <i class="fas fa-search"></i>
+                    </button>
+                </div>
+                <p id="existing_barcode_scan_status" class="mt-1 text-xs" role="status" aria-live="polite"></p>
+            </div>
+
+            <div class="mb-4">
                 <label class="block text-sm font-medium text-gray-700 mb-1">1. ເລືອກປະເພດ/ໝວດໝູ່ອຸປະກອນ <span class="text-red-500">*</span></label>
                 <select id="select_category_for_existing" onchange="filterExistingItemsByCategory()" class="form-input bg-amber-50/40 border-amber-300">
                     <option value="">-- ເລືອກໝວດໝູ່ກ່ອນ --</option>
@@ -1216,6 +1219,10 @@ if ($alert): ?>
                     foreach ($items as $it) {
                         if (!isset($unique_items[$it['item_code']])) {
                             $unique_items[$it['item_code']] = $it;
+                            $unique_items[$it['item_code']]['barcodes'] = [];
+                        }
+                        if (!empty($it['barcode'])) {
+                            $unique_items[$it['item_code']]['barcodes'][] = (string)$it['barcode'];
                         }
                     }
                     foreach ($unique_items as $u_item): 
@@ -1224,7 +1231,8 @@ if ($alert): ?>
                                 data-category="<?php echo $u_item['cate_id']; ?>"
                                 data-name="<?php echo htmlspecialchars($u_item['name']); ?>"
                                 data-brand="<?php echo htmlspecialchars($u_item['brand']); ?>"
-                                data-unit="<?php echo htmlspecialchars($u_item['unit']); ?>">
+                                data-unit="<?php echo htmlspecialchars($u_item['unit']); ?>"
+                                data-barcodes="<?php echo htmlspecialchars(implode(',', array_unique($u_item['barcodes'])), ENT_QUOTES, 'UTF-8'); ?>">
                             [<?php echo htmlspecialchars($u_item['item_code']); ?>] <?php echo htmlspecialchars($u_item['name']); ?> <?php echo !empty($u_item['brand']) ? "({$u_item['brand']})" : ''; ?>
                         </option>
                     <?php endforeach; ?>
@@ -1416,6 +1424,7 @@ if ($alert): ?>
 <!-- 5. JAVASCRIPT LOGIC -->
 <!-- ============================================================ -->
 <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
+<script src="<?php echo htmlspecialchars(rtrim(APP_BASE_URL, '/') . '/assets/js/reports/item_inventory.js?v=' . filemtime(__DIR__ . '/../assets/js/reports/item_inventory.js'), ENT_QUOTES, 'UTF-8'); ?>"></script>
 <script>
 let activeStockFilter = 'all';
 
@@ -1423,7 +1432,6 @@ let activeStockFilter = 'all';
 let currentPage = 1;
 const rowsPerPage = 10;
 let visibleRows = [];
-const itemReportHeader = <?php echo json_encode($itemReportHeader, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP); ?>;
 
 // ຟັງຊັ່ນສະແດງ Modal ຮູບພາບຂະໜາດໃຫຍ່
 function viewImageModal(src, title) {
@@ -1517,6 +1525,17 @@ function setStockFilter(type, btn) {
     filterData();
 }
 
+function updateCsvExportUrl() {
+    const exportLink = document.getElementById('itemsCsvExport');
+    if (!exportLink) return;
+
+    const exportUrl = new URL(exportLink.dataset.exportUrl, window.location.href);
+    exportUrl.searchParams.set('search', document.getElementById('searchInput').value);
+    exportUrl.searchParams.set('category', document.getElementById('categoryFilter').value);
+    exportUrl.searchParams.set('stock', activeStockFilter);
+    exportLink.href = exportUrl.toString();
+}
+
 function filterData() {
     const searchTerm = document.getElementById('searchInput').value.toLowerCase();
     const selectedCategory = document.getElementById('categoryFilter').value;
@@ -1554,6 +1573,7 @@ function filterData() {
     });
 
     currentPage = 1;
+    updateCsvExportUrl();
     renderPagination();
 }
 
@@ -1650,10 +1670,13 @@ function openReceiveExistingModal() {
     document.getElementById('select_category_for_existing').value = '';
     document.getElementById('existing_item_code').value = '';
     document.getElementById('existing_info_preview').classList.add('hidden');
+    document.getElementById('existing_barcode_scan').value = '';
+    document.getElementById('existing_barcode_scan_status').textContent = '';
     
     filterExistingItemsByCategory();
     
     document.getElementById('receiveExistingModal').classList.remove('hidden');
+    document.getElementById('existing_barcode_scan').focus();
 }
 
 function closeReceiveExistingModal() {
@@ -1695,6 +1718,40 @@ function autoFillExistingInfo(selectElem) {
     } else {
         previewBox.classList.add('hidden');
     }
+}
+
+function findExistingItemByBarcode() {
+    const barcodeInput = document.getElementById('existing_barcode_scan');
+    const barcode = barcodeInput.value.trim();
+    const status = document.getElementById('existing_barcode_scan_status');
+    const itemSelect = document.getElementById('existing_item_code');
+
+    if (!barcode) {
+        status.textContent = 'ກະລຸນາສະແກນ ຫຼື ພິມ Barcode ກ່ອນ';
+        status.className = 'mt-1 text-xs text-red-600';
+        barcodeInput.focus();
+        return;
+    }
+
+    const matchedOption = Array.from(itemSelect.options).find(option =>
+        option.value && (option.dataset.barcodes || '').split(',').includes(barcode)
+    );
+
+    if (!matchedOption) {
+        itemSelect.value = '';
+        autoFillExistingInfo(itemSelect);
+        status.textContent = 'ບໍ່ພົບ Barcode ນີ້ໃນລະບົບ';
+        status.className = 'mt-1 text-xs text-red-600';
+        barcodeInput.select();
+        return;
+    }
+
+    document.getElementById('select_category_for_existing').value = matchedOption.dataset.category || '';
+    filterExistingItemsByCategory();
+    itemSelect.value = matchedOption.value;
+    autoFillExistingInfo(itemSelect);
+    status.textContent = 'ພົບອຸປະກອນ: ' + (matchedOption.dataset.name || matchedOption.value);
+    status.className = 'mt-1 text-xs text-emerald-700';
 }
 
 function editItem(item) {
@@ -1854,17 +1911,16 @@ async function downloadQR() {
 }
 
 function printQR() {
-    const printWindow = window.open('', '_blank', 'width=500,height=600');
-    printWindow.document.write(`
+    const qrImage = document.getElementById('qrImage');
+    const printWindow = printHtmlDocument(`
         <!DOCTYPE html><html><head><title>QR Code</title><style>body{font-family:sans-serif;text-align:center;padding:20px;}</style></head>
         <body>
-            <img src="${document.getElementById('qrImage').src}" style="max-width:300px;" />
-            <p><strong>${document.getElementById('qrBarcode').textContent}</strong></p>
-            <p>${document.getElementById('qrName').textContent}</p>
-            <script>window.onload=function(){window.print();window.close();}<\/script>
+            <img src="${escapePrintHtml(qrImage.src)}" style="max-width:300px;" />
+            <p><strong>${escapePrintHtml(document.getElementById('qrBarcode').textContent)}</strong></p>
+            <p>${escapePrintHtml(document.getElementById('qrName').textContent)}</p>
         </body></html>
-    `);
-    printWindow.document.close();
+    `, { features: 'width=500,height=600', closeAfterPrint: true });
+    if (!printWindow) alert('ກະລຸນາອະນຸຍາດ popup ເພື່ອພິມ QR Code');
 }
 
 let currentBarcodeValue = '';
@@ -1962,7 +2018,7 @@ function downloadBlob(blob, fileName) {
 }
 
 function printBarcodePreview() {
-    const printWindow = window.open('', '_blank', 'width=600,height=400');
+    const printWindow = openPrintWindow('width=600,height=400');
     if (!printWindow) return alert('ກະລຸນາອະນຸຍາດ popup ເພື່ອພິມ Barcode');
 
     const printDocument = printWindow.document;
@@ -1975,8 +2031,7 @@ function printBarcodePreview() {
     const name = printDocument.createElement('p');
     name.textContent = currentBarcodeName;
     printDocument.body.appendChild(name);
-    printWindow.focus();
-    printWindow.print();
+    printExistingWindow(printWindow);
 }
 
 function previewImageFile(input) {
@@ -2004,82 +2059,23 @@ function previewDocFile(input) {
     }
 }
 
-function exportItems() {
-    window.location.href = '?admin=items&export=csv&token=<?php echo rawurlencode(generateCSRFToken()); ?>';
-}
-
-function exportItemsPDF() {
-    if (visibleRows.length === 0) {
-        alert('ບໍ່ມີຂໍ້ມູນຕາມເງື່ອນໄຂຄົ້ນຫາສຳລັບສົ່ງອອກ');
-        return;
-    }
-
-    const printWindow = window.open('', '_blank', 'width=1200,height=800');
-    if (!printWindow) {
-        alert('ກະລຸນາອະນຸຍາດ popup ເພື່ອສົ່ງອອກ PDF');
-        return;
-    }
-
-    const escapeReportValue = value => {
-        const element = document.createElement('div');
-        element.textContent = value;
-        return element.innerHTML;
-    };
-    const cleanReportText = value => value
-        .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-    const getCellText = (row, index) => cleanReportText(row.cells[index]?.innerText || '');
-    const getCellLines = (row, index) => Array.from(row.cells[index]?.children || [])
-        .map(element => cleanReportText(element.innerText || ''))
-        .filter(Boolean);
-    const headers = ['ລຳດັບ', 'ລະຫັດອຸປະກອນ', 'Serial Number', 'ຊື່ / Brand & Model', 'ປະເພດ', 'ປີຜະລິດ', 'Service Tax', 'ວັນທີນຳເຂົ້າ / ທີ່ມາ / ປະກັນ', 'ຈຳນວນຄົງເຫຼືອ', 'ໝາຍເຫດ'];
-    const rows = visibleRows.map((row, index) => [
-        index + 1,
-        getCellText(row, 2),
-        getCellText(row, 3),
-        getCellText(row, 4),
-        getCellText(row, 5),
-        getCellText(row, 6),
-        getCellText(row, 7),
-        getCellLines(row, 8),
-        getCellText(row, 9),
-        getCellText(row, 10)
-    ]);
-    const headerHtml = headers.map(header => `<th>${escapeReportValue(header)}</th>`).join('');
-    const rowsHtml = rows.map(row => `<tr>${row.map(value => {
-        const cellHtml = Array.isArray(value)
-            ? value.map(line => escapeReportValue(line)).join('<br>')
-            : escapeReportValue(String(value));
-        return `<td>${cellHtml}</td>`;
-    }).join('')}</tr>`).join('');
-    const reportTitle = 'ລາຍງານລາຍການອຸປະກອນ';
-    const logoHtml = itemReportHeader.logoData
-        ? `<div class="logo"><img src="${itemReportHeader.logoData}" alt="Logo"></div>`
-        : '';
-    const schoolNameHtml = escapeReportValue(itemReportHeader.schoolName || 'ຝ່າຍ ICT');
-
-    printWindow.document.write(`<!DOCTYPE html><html lang="lo"><head><meta charset="UTF-8"><title>${reportTitle}</title><style>
-        @page{size:A4 landscape;margin:10mm}body{font-family:'Noto Sans Lao','Phetsarath OT',Arial,sans-serif;color:#1e293b;padding:16px}.nation,.school,.title{text-align:center;font-weight:700;line-height:1.7}.logo{text-align:center;margin:8px 0}.logo img{width:64px;height:64px;object-fit:contain;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:4px;box-shadow:0 2px 6px #0002}.title{font-size:18px;margin:14px 0}.meta{display:flex;justify-content:space-between;font-size:12px;margin:10px 0}table{width:100%;border-collapse:collapse;font-size:10px}th,td{border:1px solid #cbd5e1;padding:5px 6px;text-align:left;vertical-align:top}th{background:#f1f5f9;text-align:center}tr{break-inside:avoid}.no-print{text-align:right;margin-bottom:12px}@media print{.no-print{display:none}}
-        </style></head><body><div class="no-print"><button onclick="window.print()">ພິມ / ບັນທຶກເປັນ PDF</button></div>
-        <div class="nation">ສາທາລະນະລັດ ປະຊາທິປະໄຕ ປະຊາຊົນລາວ<br>ສັນຕິພາບ ເອກະລາດ ປະຊາທິປະໄຕ ເອກະພາບ ວັດທະນາຖາວອນ</div>
-        ${logoHtml}<div class="school">${schoolNameHtml}</div>
-        <h1 class="title">${reportTitle}<br><small>Inventory Items Report</small></h1>
-        <div class="meta"><span>ວັນທີພິມ: ${new Date().toLocaleDateString('lo-LA')}</span><span>ຈຳນວນລາຍການ: ${rows.length}</span></div>
-        <table><thead><tr>${headerHtml}</tr></thead><tbody>${rowsHtml}</tbody></table>
-        <script>window.onload=function(){setTimeout(function(){window.print();},300);};<\/script></body></html>`);
-    printWindow.document.close();
-}
-
-// ໂຫຼດ Pagination ເມື່ອເລີ່ມຕົ້ນ
-document.addEventListener('DOMContentLoaded', () => {
+// Initialize filters even if this page fragment is loaded after DOMContentLoaded.
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', filterData, { once: true });
+} else {
     filterData();
-});
+}
 
 document.getElementById('imageViewerModal').addEventListener('click', function(e) { if (e.target === this) closeImageViewerModal(); });
 document.getElementById('documentViewerModal').addEventListener('click', function(e) { if (e.target === this) closeDocumentViewerModal(); });
 document.getElementById('itemModal').addEventListener('click', function(e) { if (e.target === this) closeModal(); });
 document.getElementById('receiveExistingModal').addEventListener('click', function(e) { if (e.target === this) closeReceiveExistingModal(); });
+document.getElementById('existing_barcode_scan').addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') {
+        e.preventDefault();
+        findExistingItemByBarcode();
+    }
+});
 document.getElementById('restockModal').addEventListener('click', function(e) { if (e.target === this) closeRestockModal(); });
 document.getElementById('deleteModal').addEventListener('click', function(e) { if (e.target === this) closeDeleteModal(); });
 document.getElementById('qrModal').addEventListener('click', function(e) { if (e.target === this) closeQRModal(); });
@@ -2094,3 +2090,4 @@ document.getElementById('barcodeModal').addEventListener('click', function(e) { 
 .btn-primary:hover { background-color: #1D4ED8; }
 .card { background-color: white; border-radius: 1rem; padding: 1.5rem; box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.1); }
 </style>
+ສະຖານະອຸປະກອນ

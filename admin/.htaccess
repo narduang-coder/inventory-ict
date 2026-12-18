@@ -1,10 +1,10 @@
 # Admin PHP endpoints are normally reached through admin.php.
 # Direct access remains blocked except for endpoints that are explicitly
 # designed to be called by the browser and enforce authentication themselves.
-<FilesMatch "^(?!qr_detail\.php$|download_attachment\.php$|upload_attachment\.php$).+\.php$">
+<FilesMatch "^(?!qr_detail\.php$|download_attachment\.php$|upload_attachment\.php$|items_export_csv\.php$|items_export_header\.php$).+\.php$">
     Require all denied
 </FilesMatch>
 
-<FilesMatch "^(qr_detail|download_attachment|upload_attachment)\.php$">
+<FilesMatch "^(qr_detail|download_attachment|upload_attachment|items_export_csv|items_export_header)\.php$">
     Require all granted
 </FilesMatch>

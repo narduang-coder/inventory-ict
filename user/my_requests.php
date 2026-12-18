@@ -5,12 +5,25 @@ $user_id = $_SESSION['user_id'];
 $user_department = $_SESSION['department'] ?? '';
 
 // ດຶງຂໍ້ມູນປະຫວັດການເບີກ ສະເພາະພະແນກຂອງຜູ້ໃຊ້
+$requests_per_page = 10;
+$requests_count_stmt = $pdo->prepare('SELECT COUNT(*) FROM requests WHERE department = ?');
+$requests_count_stmt->execute([$user_department]);
+$total_requests = (int)$requests_count_stmt->fetchColumn();
+$total_pages = max(1, (int)ceil($total_requests / $requests_per_page));
+$requested_page = $_GET['my_requests_page'] ?? 1;
+$requested_page = is_scalar($requested_page)
+    ? filter_var((string)$requested_page, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])
+    : false;
+$current_page = min($requested_page !== false ? $requested_page : 1, $total_pages);
+$start_offset = ($current_page - 1) * $requests_per_page;
+
 $stmt = $pdo->prepare("
     SELECT r.*, u.fullname 
     FROM requests r 
     JOIN users u ON r.user_id = u.id 
     WHERE r.department = ? 
-    ORDER BY r.created_at DESC
+    ORDER BY r.created_at DESC, r.id DESC
+    LIMIT {$requests_per_page} OFFSET {$start_offset}
 ");
 $stmt->execute([$user_department]);
 $requests = $stmt->fetchAll();
@@ -146,35 +159,57 @@ if (count($requests) > 0) {
             </a>
         </div>
     <?php endif; ?>
+    <?php if ($total_requests > 0): ?>
+        <div class="flex flex-col sm:flex-row items-center justify-between gap-3 text-sm">
+            <span class="text-slate-500">
+                ສະແດງ <?php echo number_format($start_offset + 1); ?>-<?php echo number_format(min($start_offset + count($requests), $total_requests)); ?>
+                ຈາກ <?php echo number_format($total_requests); ?> ລາຍການ (10 ລາຍການ/ໜ້າ)
+            </span>
+            <?php if ($total_pages > 1): ?>
+                <?php
+                    $pagination_params = $_GET;
+                $pagination_params['user'] = 'myrequests';
+                ?>
+                <nav class="flex items-center gap-2" aria-label="Pagination">
+                    <?php if ($current_page > 1): ?>
+                        <?php
+                            $pagination_params['my_requests_page'] = $current_page - 1;
+                            $previous_page_url = '?' . http_build_query($pagination_params);
+                        ?>
+                        <a href="<?php echo htmlspecialchars($previous_page_url); ?>"
+                           class="rounded-lg border border-slate-200 px-3 py-1.5 text-slate-600 hover:bg-slate-50">ໜ້າກ່ອນ</a>
+                    <?php else: ?>
+                        <span class="rounded-lg border border-slate-100 px-3 py-1.5 text-slate-300" aria-disabled="true">ໜ້າກ່ອນ</span>
+                    <?php endif; ?>
+                    <span class="min-w-[5rem] text-center text-slate-600">ໜ້າ <?php echo number_format($current_page); ?> / <?php echo number_format($total_pages); ?></span>
+                    <?php if ($current_page < $total_pages): ?>
+                        <?php
+                            $pagination_params['my_requests_page'] = $current_page + 1;
+                            $next_page_url = '?' . http_build_query($pagination_params);
+                        ?>
+                        <a href="<?php echo htmlspecialchars($next_page_url); ?>"
+                           class="rounded-lg border border-slate-200 px-3 py-1.5 text-slate-600 hover:bg-slate-50">ຖັດໄປ</a>
+                    <?php else: ?>
+                        <span class="rounded-lg border border-slate-100 px-3 py-1.5 text-slate-300" aria-disabled="true">ຖັດໄປ</span>
+                    <?php endif; ?>
+                </nav>
+            <?php endif; ?>
+        </div>
+    <?php endif; ?>
 </div>
 
 <script>
 function printRequest(reqId) {
-    const printWindow = window.open('', '_blank', 'height=800,width=1000');
-    
-    fetch(`api/get_request_print.php?id=${reqId}`)
-        .then(response => {
-            if (!response.ok) throw new Error('Network response was not ok');
-            return response.text();
-        })
-        .then(html => {
-            printWindow.document.write(html);
-            printWindow.document.close();
-            printWindow.focus();
-            setTimeout(() => {
-                printWindow.print();
-                printWindow.close();
-            }, 500);
-        })
-        .catch(() => {
-            printWindow.close();
-            Swal.fire({
-                icon: 'error',
-                title: 'ເກີດຂໍ້ຜິດພາດ',
-                text: 'ບໍ່ສາມາດດຶງຂໍ້ມູນໃບເບີກເພື່ອປິ້ນໄດ້ (ກວດສອບໄຟລ໌ get_request_print.php)',
-                confirmColor: '#6366f1'
-            });
+    fetchAndPrintReport(`api/get_request_print.php?id=${encodeURIComponent(reqId)}`, {
+        features: 'height=800,width=1000',
+        closeAfterPrint: true
+    }).catch(() => {
+        Swal.fire({
+            icon: 'error',
+            title: 'ເກີດຂໍ້ຜິດພາດ',
+            text: 'ບໍ່ສາມາດດຶງຂໍ້ມູນໃບເບີກເພື່ອປິ້ນໄດ້ (ກວດສອບໄຟລ໌ get_request_print.php)',
+            confirmColor: '#6366f1'
         });
+    });
 }
 </script>
-ທສກ

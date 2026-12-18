@@ -1,26 +1,15 @@
 <?php
 require_once __DIR__ . '/../includes/config.php';
+require_once __DIR__ . '/../includes/user_management.php';
 checkRole(['admin']);
 // ຈັດການຜູ້ໃຊ້
 
 $current_user_role = $_SESSION['role'] ?? 'user';
 $current_user_dept = $_SESSION['department'] ?? '';
-$isProtectedAdmin = static function (array $user): bool {
-    return !empty($user['is_superadmin']) || strcasecmp((string)($user['username'] ?? ''), 'superaddmin') === 0;
-};
-
 // ============================================================
 // ດຶງຂໍ້ມູນພະແນກທັງໝົດຈາກຖານຂໍ້ມູນ (Dynamic Departments)
 // ============================================================
-$all_departments = [];
-if (isset($pdo)) {
-    try {
-        $stmtDept = $pdo->query("SELECT id, dept_name FROM departments ORDER BY dept_name ASC");
-        $all_departments = $stmtDept->fetchAll(PDO::FETCH_ASSOC);
-    } catch (PDOException $e) {
-        // Handle error if table departments doesn't exist
-    }
-}
+$all_departments = getUserManagementDepartments($pdo);
 
 // ============================================================
 // ປະມວນຜົນຟອມ[cite: 5]
@@ -29,8 +18,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
     $csrf_token = $_POST['csrf_token'] ?? '';
     if (function_exists('verifyCSRFToken') && !verifyCSRFToken($csrf_token)) {
         if (function_exists('showAlert')) showAlert('ຂໍ້ມູນບໍ່ປອດໄພ', 'error');
-        echo '<script>window.location.href = "?admin=users";</script>';
-        exit();
+        redirectToUserManagement();
     }
     
     // 1. ເພີ່ມຜູ້ໃຊ້[cite: 5]
@@ -40,8 +28,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         $role = $_POST['role'] ?? 'user';
         if ($username === '' || strlen($username) < 3 || strlen($rawPassword) < 8 || !in_array($role, ['admin', 'user'], true)) {
             showAlert('ຂໍ້ມູນບັນຊີບໍ່ຖືກຕ້ອງ: ລະຫັດຜ່ານຕ້ອງມີຢ່າງໜ້ອຍ 8 ຕົວອັກສອນ', 'error');
-            echo '<script>window.location.href = "?admin=users";</script>';
-            exit();
+            redirectToUserManagement();
         }
         $password = password_hash($rawPassword, PASSWORD_DEFAULT);
         $fullname = trim($_POST['fullname'] ?? '');
@@ -54,10 +41,10 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             if (function_exists('showAlert')) showAlert('ເພີ່ມຜູ້ໃຊ້ສຳເລັດ', 'success');
             if (function_exists('logActivity')) logActivity("ເພີ່ມຜູ້ໃຊ້: {$username} (ພະແນກ: {$department})");
         } catch (PDOException $e) {
+            error_log('Unable to add user: ' . $e->getMessage());
             if (function_exists('showAlert')) showAlert('ເກີດຂໍ້ຜິດພາດ ກະລຸນາລອງໃໝ່', 'error');
         }
-        echo '<script>window.location.href = "?admin=users";</script>';
-        exit();
+        redirectToUserManagement();
     }
     
     // 2. ແກ້ໄຂຜູ້ໃຊ້
@@ -68,35 +55,28 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         $role     = $_POST['role'] ?? 'user';
         if (!in_array($role, ['admin', 'user'], true) || $username === '' || strlen($username) < 3) {
             showAlert('ຂໍ້ມູນບັນຊີບໍ່ຖືກຕ້ອງ', 'error');
-            echo '<script>window.location.href = "?admin=users";</script>';
-            exit();
+            redirectToUserManagement();
         }
         if ($id === (int)($_SESSION['user_id'] ?? 0) && $role !== 'admin') {
             showAlert('ບໍ່ສາມາດລົດສິດບັນຊີຕົນເອງໄດ້', 'error');
-            echo '<script>window.location.href = "?admin=users";</script>';
-            exit();
+            redirectToUserManagement();
         }
         
         // ກວດສອບສິດການແກ້ໄຂ (User ທົ່ວໄປບໍ່ສາມາດແກ້ໄຂຂ້າມພະແນກໄດ້)
-        $check_stmt = $pdo->prepare("SELECT * FROM users WHERE id = ?");
-        $check_stmt->execute([$id]);
-        $target_user = $check_stmt->fetch();
+        $target_user = getManagedUserById($pdo, $id);
 
         if (!$target_user) {
             if (function_exists('showAlert')) showAlert('ບໍ່ພົບຜູ້ໃຊ້ທີ່ຕ້ອງການແກ້ໄຂ', 'error');
-            echo '<script>window.location.href = "?admin=users";</script>';
-            exit();
+            redirectToUserManagement();
         }
-        if ($isProtectedAdmin($target_user)) {
+        if (isProtectedAdminAccount($target_user)) {
             if (function_exists('showAlert')) showAlert('ບໍ່ສາມາດແກ້ໄຂບັນຊີ Super Admin ໄດ້', 'error');
-            echo '<script>window.location.href = "?admin=users";</script>';
-            exit();
+            redirectToUserManagement();
         }
 
         if ($current_user_role !== 'admin' && ($target_user['department'] ?? '') !== $current_user_dept) {
             if (function_exists('showAlert')) showAlert('ທ່ານບໍ່ມີສິດແກ້ໄຂຜູ້ໃຊ້ນອກພະແນກຕົນເອງ', 'error');
-            echo '<script>window.location.href = "?admin=users";</script>';
-            exit();
+            redirectToUserManagement();
         }
 
         $department = ($current_user_role === 'admin') ? ($_POST['department'] ?? '') : $current_user_dept;
@@ -105,8 +85,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             if (!empty($_POST['password'])) {
                 if (strlen((string)$_POST['password']) < 8) {
                     showAlert('ລະຫັດຜ່ານໃໝ່ຕ້ອງມີຢ່າງໜ້ອຍ 8 ຕົວອັກສອນ', 'error');
-                    echo '<script>window.location.href = "?admin=users";</script>';
-                    exit();
+                    redirectToUserManagement();
                 }
                 $password = password_hash($_POST['password'], PASSWORD_DEFAULT);
                 $stmt = $pdo->prepare("UPDATE users SET username = ?, password = ?, fullname = ?, role = ?, department = ? WHERE id = ?");
@@ -118,10 +97,10 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             if (function_exists('showAlert')) showAlert('ແກ້ໄຂຜູ້ໃຊ້ສຳເລັດ', 'success');
             if (function_exists('logActivity')) logActivity("ແກ້ໄຂຜູ້ໃຊ້: {$username}");
         } catch (PDOException $e) {
+            error_log('Unable to update user: ' . $e->getMessage());
             if (function_exists('showAlert')) showAlert('ເກີດຂໍ້ຜິດພາດ ກະລຸນາລອງໃໝ່', 'error');
         }
-        echo '<script>window.location.href = "?admin=users";</script>';
-        exit();
+        redirectToUserManagement();
     }
     
     // 3. ລຶບຜູ້ໃຊ້
@@ -132,13 +111,11 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         } else {
             try {
                 // ກວດສອບສິດການລຶບ[cite: 5]
-                $check_stmt = $pdo->prepare("SELECT * FROM users WHERE id = ?");
-                $check_stmt->execute([$id]);
-                $target_user = $check_stmt->fetch();
+                $target_user = getManagedUserById($pdo, $id);
 
                 if (!$target_user) {
                     if (function_exists('showAlert')) showAlert('ບໍ່ພົບຜູ້ໃຊ້ທີ່ຕ້ອງການລຶບ', 'error');
-                } elseif ($isProtectedAdmin($target_user)) {
+                } elseif (isProtectedAdminAccount($target_user)) {
                     if (function_exists('showAlert')) showAlert('ບໍ່ສາມາດລຶບບັນຊີ Super Admin ໄດ້', 'error');
                 } elseif ($current_user_role !== 'admin' && ($target_user['department'] ?? '') !== $current_user_dept) {
                     if (function_exists('showAlert')) showAlert('ທ່ານບໍ່ມີສິດລຶບຜູ້ໃຊ້ນອກພະແນກຕົນເອງ', 'error');
@@ -149,27 +126,18 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                     if (function_exists('logActivity')) logActivity("ລຶບຜູ້ໃຊ້ ID: {$id}");
                 }
             } catch (PDOException $e) {
+                error_log('Unable to delete user: ' . $e->getMessage());
                 if (function_exists('showAlert')) showAlert('ເກີດຂໍ້ຜິດພາດ ກະລຸນາລອງໃໝ່', 'error');
             }
         }
-        echo '<script>window.location.href = "?admin=users";</script>';
-        exit();
+        redirectToUserManagement();
     }
 }
 
 // ============================================================
 // ດຶງຂໍ້ມູນຜູ້ໃຊ້ ຕາມສິດພະແນກ (Department Filtering)
 // ============================================================
-if ($current_user_role === 'admin') {
-    // Admin ເຫັນທັງໝົດ
-    $stmt = $pdo->prepare("SELECT * FROM users ORDER BY id DESC");
-    $stmt->execute();
-} else {
-    // User ທົ່ວໄປ ເຫັນສະເພາະຄົນໃນພະແນກດຽວກັນ
-    $stmt = $pdo->prepare("SELECT * FROM users WHERE department = ? ORDER BY id DESC");
-    $stmt->execute([$current_user_dept]);
-}
-$users = $stmt->fetchAll(PDO::FETCH_ASSOC);
+$users = getManagedUsers($pdo, $current_user_role, $current_user_dept);
 ?>
 
 <div class="mb-6 flex flex-wrap justify-between items-center gap-4">
@@ -232,14 +200,14 @@ $users = $stmt->fetchAll(PDO::FETCH_ASSOC);
                                 <?php echo function_exists('formatDate') ? formatDate($user['created_at']) : $user['created_at']; ?>
                             </td>
                             <td class="py-3 px-4 text-sm text-center">
-                                <?php $is_superadmin = $isProtectedAdmin($user); ?>
+                                <?php $is_superadmin = isProtectedAdminAccount($user); ?>
                                 <?php if (!$is_superadmin): ?>
-                                    <button onclick="editUser(<?php echo htmlspecialchars(json_encode($user)); ?>)" class="text-blue-600 hover:text-blue-800 mr-2 p-1">
+                                    <button onclick="editUser(<?php echo htmlspecialchars(json_encode($user, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT), ENT_QUOTES, 'UTF-8'); ?>)" class="text-blue-600 hover:text-blue-800 mr-2 p-1">
                                         <i class="fas fa-edit"></i>
                                     </button>
                                 <?php endif; ?>
                                 <?php if ($user['id'] != ($_SESSION['user_id'] ?? 0) && !$is_superadmin): ?>
-                                    <button onclick="deleteUser(<?php echo $user['id']; ?>, '<?php echo htmlspecialchars(addslashes($user['username'])); ?>')" class="text-red-600 hover:text-red-800 p-1">
+                                    <button onclick="deleteUser(<?php echo (int)$user['id']; ?>, <?php echo htmlspecialchars(json_encode((string)$user['username'], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT), ENT_QUOTES, 'UTF-8'); ?>)" class="text-red-600 hover:text-red-800 p-1">
                                         <i class="fas fa-trash"></i>
                                     </button>
                                 <?php endif; ?>

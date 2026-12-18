@@ -288,6 +288,94 @@ if (!function_exists('uploadRequestAttachments')) {
     }
 }
 
+if (!function_exists('uploadReturnRequestAttachments')) {
+    function uploadReturnRequestAttachments($files, $return_request_id, $user_id) {
+        global $pdo;
+
+        if ($files === []) {
+            return [];
+        }
+        if (!isset($files['name']) || !is_array($files['name'])) {
+            throw new RuntimeException('ຂໍ້ມູນຮູບພາບບໍ່ຖືກຕ້ອງ');
+        }
+
+        $allowed_images = [
+            'jpg' => 'image/jpeg',
+            'jpeg' => 'image/jpeg',
+            'png' => 'image/png',
+            'gif' => 'image/gif',
+            'webp' => 'image/webp',
+        ];
+        $file_count = count(array_filter($files['name'], static function ($name) {
+            return is_string($name) && $name !== '';
+        }));
+        if ($file_count > 5) {
+            throw new RuntimeException('ສາມາດແນບຮູບໄດ້ສູງສຸດ 5 ຮູບ');
+        }
+
+        $uploaded_ids = [];
+        $max_size = 10 * 1024 * 1024;
+        $max_total_size = 35 * 1024 * 1024;
+        $total_size = 0;
+        foreach ($files['name'] as $index => $original_name) {
+            $error = $files['error'][$index] ?? UPLOAD_ERR_NO_FILE;
+            if ($error === UPLOAD_ERR_NO_FILE) {
+                continue;
+            }
+            if ($error !== UPLOAD_ERR_OK) {
+                throw new RuntimeException('ການອັບໂຫຼດຮູບບໍ່ສຳເລັດ');
+            }
+
+            $temporary_path = $files['tmp_name'][$index] ?? '';
+            $file_size = (int)($files['size'][$index] ?? 0);
+            if (!is_string($original_name) || $original_name === '' || $file_size <= 0 ||
+                $file_size > $max_size || !is_string($temporary_path) || !is_uploaded_file($temporary_path)) {
+                throw new RuntimeException('ຮູບຕ້ອງມີຂະໜາດບໍ່ເກີນ 10 MB');
+            }
+            $total_size += $file_size;
+            if ($total_size > $max_total_size) {
+                throw new RuntimeException('ຂະໜາດຮູບລວມຕ້ອງບໍ່ເກີນ 35 MB');
+            }
+
+            $extension = strtolower(pathinfo($original_name, PATHINFO_EXTENSION));
+            if (!isset($allowed_images[$extension])) {
+                throw new RuntimeException('ອະນຸຍາດສະເພາະຮູບ JPG, PNG, GIF ຫຼື WEBP');
+            }
+
+            $finfo = finfo_open(FILEINFO_MIME_TYPE);
+            if ($finfo === false) {
+                throw new RuntimeException('ບໍ່ສາມາດກວດສອບປະເພດຮູບໄດ້');
+            }
+            $detected_mime = finfo_file($finfo, $temporary_path);
+            finfo_close($finfo);
+            if ($detected_mime !== $allowed_images[$extension]) {
+                throw new RuntimeException('ເນື້ອໃນຮູບບໍ່ກົງກັບນາມສະກຸນ');
+            }
+
+            $file_data = file_get_contents($temporary_path);
+            if ($file_data === false) {
+                throw new RuntimeException('ອ່ານຮູບບໍ່ສຳເລັດ');
+            }
+
+            $stmt = $pdo->prepare(
+                'INSERT INTO return_request_attachments
+                    (return_request_id, original_filename, mime_type, file_size, file_data, uploaded_by, uploaded_at)
+                 VALUES (?, ?, ?, ?, ?, ?, NOW())'
+            );
+            $stmt->bindValue(1, (int)$return_request_id, PDO::PARAM_INT);
+            $stmt->bindValue(2, basename($original_name), PDO::PARAM_STR);
+            $stmt->bindValue(3, $detected_mime, PDO::PARAM_STR);
+            $stmt->bindValue(4, $file_size, PDO::PARAM_INT);
+            $stmt->bindValue(5, $file_data, PDO::PARAM_LOB);
+            $stmt->bindValue(6, (int)$user_id, PDO::PARAM_INT);
+            $stmt->execute();
+            $uploaded_ids[] = (int)$pdo->lastInsertId();
+        }
+
+        return $uploaded_ids;
+    }
+}
+
 /**
  * Get attachments for an item
  */

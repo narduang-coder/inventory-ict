@@ -1,2 +1,0 @@
-PHP syntax audit result: PASS
-All PHP files passed `php -l` in the build environment.

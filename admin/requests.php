@@ -154,9 +154,12 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 
             // 1. ດຶງຂໍ້ມູນຄຳຂໍສົ່ງຄືນ
             $stFetch = $pdo->prepare("
-                SELECT r.*, i.item_code, i.serial_number as item_serial 
+                SELECT r.*, i.item_code, i.serial_number AS item_serial,
+                       fa.name AS fixed_asset_name, fa.asset_tag AS fixed_asset_tag,
+                       fa.quantity AS fixed_asset_quantity, fa.department AS fixed_asset_department
                 FROM return_requests r 
                 LEFT JOIN items i ON r.item_id = i.id 
+                LEFT JOIN fixed_assets fa ON r.fixed_asset_id = fa.id
                 WHERE r.id = ? AND r.status = 'pending'
                 FOR UPDATE
             ");
@@ -172,6 +175,87 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                 ");
                 $stApprove->execute([$admin_note, $return_id]);
 
+                if (!empty($returnReq['fixed_asset_id'])) {
+                    $return_destination = is_string($_POST['return_destination'] ?? null)
+                        ? trim($_POST['return_destination'])
+                        : '';
+                    if ($return_destination === '' || mb_strlen($return_destination) > 200 ||
+                        $return_destination === $returnReq['department']) {
+                        throw new RuntimeException('ກະລຸນາລະບຸປາຍທາງຮັບຄືນໃຫ້ຖືກຕ້ອງ');
+                    }
+
+                    $stFixedAsset = $pdo->prepare(
+                        'SELECT * FROM fixed_assets
+                         WHERE id = ? AND department = ? AND is_active = 1 FOR UPDATE'
+                    );
+                    $stFixedAsset->execute([$returnReq['fixed_asset_id'], $returnReq['department']]);
+                    $fixedAsset = $stFixedAsset->fetch(PDO::FETCH_ASSOC);
+                    $return_qty = (int)$returnReq['quantity'];
+                    if (!$fixedAsset || (int)$fixedAsset['quantity'] < $return_qty) {
+                        throw new RuntimeException('ຈຳນວນຊັບສິນບໍ່ພໍ ຫຼືຊັບສິນຖືກຍ້າຍແລ້ວ');
+                    }
+
+                    if ((int)$fixedAsset['quantity'] === $return_qty) {
+                        $stMoveAsset = $pdo->prepare(
+                            'UPDATE fixed_assets
+                             SET department = ?, location = NULL, custodian = NULL, head_unit = NULL, asset_condition = ?
+                             WHERE id = ?'
+                        );
+                        $stMoveAsset->execute([$return_destination, $returnReq['item_condition'], $fixedAsset['id']]);
+                        $destinationAssetId = (int)$fixedAsset['id'];
+                    } else {
+                        $stReduceAsset = $pdo->prepare(
+                            'UPDATE fixed_assets SET quantity = quantity - ? WHERE id = ?'
+                        );
+                        $stReduceAsset->execute([$return_qty, $fixedAsset['id']]);
+
+                        $stCreateDestinationAsset = $pdo->prepare(
+                            'INSERT INTO fixed_assets
+                                (asset_tag, name, serial_number, brand, model, asset_category, quantity,
+                                 purchase_cost, acquired_date, department, location, custodian, head_unit,
+                                 image_data, image_mime, image_name, doc_data, doc_mime, doc_name,
+                                 asset_condition, remark, is_active)
+                             SELECT NULL, name, serial_number, brand, model, asset_category, ?,
+                                    purchase_cost, acquired_date, ?, NULL, NULL, NULL,
+                                    image_data, image_mime, image_name, doc_data, doc_mime, doc_name,
+                                    ?, remark, 1
+                             FROM fixed_assets WHERE id = ?'
+                        );
+                        $stCreateDestinationAsset->execute([
+                            $return_qty,
+                            $return_destination,
+                            $returnReq['item_condition'],
+                            $fixedAsset['id'],
+                        ]);
+                        $destinationAssetId = (int)$pdo->lastInsertId();
+                    }
+
+                    $historyRemark = 'ຮັບຄືນຈາກ ' . $returnReq['department'] .
+                        ' (Asset tag: ' . ($returnReq['asset_code'] ?? '-') . ')';
+                    if ($admin_note !== '') {
+                        $historyRemark .= ' - ' . $admin_note;
+                    }
+                    $stFixedAssetHistory = $pdo->prepare(
+                        "INSERT INTO fixed_asset_history
+                            (fixed_asset_id, action_type, reference_no, issued_to, department, location,
+                             head_unit, quantity, remark, created_by)
+                         VALUES (?, 'transferred', ?, NULL, ?, NULL, NULL, ?, ?, ?)"
+                    );
+                    $stFixedAssetHistory->execute([
+                        $destinationAssetId,
+                        'RETURN-' . $return_id,
+                        $return_destination,
+                        $return_qty,
+                        $historyRemark,
+                        $_SESSION['user_id'] ?? null,
+                    ]);
+
+                    $stDestination = $pdo->prepare(
+                        'UPDATE return_requests SET return_destination = ?, fixed_asset_id = ? WHERE id = ?'
+                    );
+                    $stDestination->execute([$return_destination, $destinationAssetId, $return_id]);
+                    $msg_status = 'ອະນຸມັດຄືນ ແລະຍ້າຍຊັບສິນໄປ ' . $return_destination . ' ສຳເລັດ';
+                } else {
                 // 3. ຄົ້ນຫາ item_id ເກົ່າ ໂດຍໃຊ້ item_code (ເຊັ່ນ: 002) ຫຼື item_id ທີ່ສົ່ງມາ
                 $target_item_id = $returnReq['item_id'];
                 if (!empty($returnReq['item_code'])) {
@@ -257,6 +341,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                     ");
                     $stIssuance->execute([$target_item_id]);
                 }
+                }
 
                 $pdo->commit();
                 if (function_exists('showAlert')) showAlert($msg_status, 'success');
@@ -266,6 +351,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             }
         } catch (Exception $e) {
             if ($pdo->inTransaction()) $pdo->rollBack();
+            error_log('Return approval failed: ' . $e->getMessage());
             if (function_exists('showAlert')) showAlert('ເກີດຂໍ້ຜິດພາດ ກະລຸນາລອງໃໝ່', 'error');
         }
 
@@ -333,15 +419,21 @@ $rejected = $pdo->query("SELECT r.*, u.fullname FROM requests r JOIN users u ON 
 $return_search = trim($_GET['return_search'] ?? '');
 $return_page = max(1, (int)($_GET['return_page'] ?? 1));
 $return_page_size = 10;
+$return_departments = $pdo->query(
+    "SELECT dept_name FROM departments
+     WHERE dept_name IS NOT NULL AND TRIM(dept_name) <> ''
+     ORDER BY dept_name ASC"
+)->fetchAll(PDO::FETCH_COLUMN);
 $return_where = "WHERE rr.status = 'pending'";
 $return_params = [];
 if ($return_search !== '') {
-    $return_where .= " AND (u.fullname LIKE ? OR rr.department LIKE ? OR i.name LIKE ? OR i.item_code LIKE ? OR i.serial_number LIKE ? OR rr.reason LIKE ?)";
+    $return_where .= " AND (u.fullname LIKE ? OR rr.department LIKE ? OR i.name LIKE ? OR i.item_code LIKE ?
+        OR i.serial_number LIKE ? OR fa.name LIKE ? OR fa.asset_tag LIKE ? OR fa.serial_number LIKE ? OR rr.reason LIKE ?)";
     $search_like = '%' . $return_search . '%';
-    $return_params = array_fill(0, 6, $search_like);
+    $return_params = array_fill(0, 9, $search_like);
 }
 
-$returnCountStmt = $pdo->prepare("\n    SELECT COUNT(*)\n    FROM return_requests rr\n    LEFT JOIN items i ON rr.item_id = i.id\n    LEFT JOIN users u ON rr.user_id = u.id\n    {$return_where}\n");
+$returnCountStmt = $pdo->prepare("\n    SELECT COUNT(*)\n    FROM return_requests rr\n    LEFT JOIN items i ON rr.item_id = i.id\n    LEFT JOIN fixed_assets fa ON rr.fixed_asset_id = fa.id\n    LEFT JOIN users u ON rr.user_id = u.id\n    {$return_where}\n");
 $returnCountStmt->execute($return_params);
 $return_total = (int)$returnCountStmt->fetchColumn();
 $return_page_count = max(1, (int)ceil($return_total / $return_page_size));
@@ -351,13 +443,17 @@ $return_offset = ($return_page - 1) * $return_page_size;
 $sqlReturns = "
     SELECT 
         rr.*,
-        i.name as item_name,
-        i.item_code,
-        i.serial_number,
-        i.unit,
+        COALESCE(fa.name, i.name, 'ຊັບສິນ') AS item_name,
+        COALESCE(fa.asset_tag, rr.asset_code, i.item_code, '-') AS item_code,
+        COALESCE(fa.serial_number, i.serial_number) AS serial_number,
+        COALESCE(i.unit, 'ອັນ') AS unit,
+        fa.brand AS fixed_asset_brand,
+        fa.model AS fixed_asset_model,
+        fa.asset_category,
         u.fullname as user_name
     FROM return_requests rr
     LEFT JOIN items i ON rr.item_id = i.id
+    LEFT JOIN fixed_assets fa ON rr.fixed_asset_id = fa.id
     LEFT JOIN users u ON rr.user_id = u.id
     {$return_where}
     ORDER BY rr.created_at DESC
@@ -366,6 +462,21 @@ $sqlReturns = "
 $returnStmt = $pdo->prepare($sqlReturns);
 $returnStmt->execute($return_params);
 $return_requests = $returnStmt->fetchAll(PDO::FETCH_ASSOC);
+$return_request_attachments = [];
+if ($return_requests) {
+    $returnIds = array_map('intval', array_column($return_requests, 'id'));
+    $placeholders = implode(',', array_fill(0, count($returnIds), '?'));
+    $returnAttachmentStmt = $pdo->prepare(
+        "SELECT id, return_request_id
+         FROM return_request_attachments
+         WHERE return_request_id IN ({$placeholders})
+         ORDER BY id"
+    );
+    $returnAttachmentStmt->execute($returnIds);
+    foreach ($returnAttachmentStmt->fetchAll(PDO::FETCH_ASSOC) as $attachment) {
+        $return_request_attachments[(int)$attachment['return_request_id']][] = (int)$attachment['id'];
+    }
+}
 
 function getRequestItems($pdo, $request_id) {
     $stmt = $pdo->prepare("SELECT ri.*, i.name, i.unit, i.serial_number FROM request_items ri JOIN items i ON ri.item_id = i.id WHERE ri.request_id = ?");
@@ -491,79 +602,103 @@ $tab = isset($_GET['tab']) ? $_GET['tab'] : 'pending';
 
 <!-- 2. ຄຳຂໍສົ່ງຄືນອຸປະກອນ -->
 <div id="tab-returns" class="<?php echo $tab != 'returns' ? 'hidden' : ''; ?>">
-    <div class="card overflow-hidden bg-white rounded-xl shadow-sm border border-amber-200">
-        <div class="p-4 bg-amber-50/50 border-b border-amber-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <h3 class="font-bold text-amber-900 flex items-center gap-2">
-                <i class="fas fa-rotate-left text-amber-600"></i>
-                ລາຍການຄຳຂໍສົ່ງຄືນອຸປະກອນ (ລໍຖ້າອະນຸມັດ)
-            </h3>
-            <div class="flex flex-col sm:flex-row sm:items-center gap-3">
-                <span class="bg-amber-200 text-amber-800 text-xs px-2.5 py-1 rounded-full font-bold text-center">
-                    <?php echo $return_total; ?> ລາຍການ
-                </span>
-                <form method="GET" class="flex items-center gap-2">
+    <section class="overflow-hidden rounded-2xl border border-amber-200 bg-white shadow-sm">
+        <div class="border-b border-amber-100 bg-gradient-to-r from-amber-50 via-white to-orange-50 p-5 sm:p-6">
+            <div class="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+                <div class="flex items-start gap-3">
+                    <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700 shadow-sm">
+                        <i class="fas fa-rotate-left text-lg"></i>
+                    </span>
+                    <div>
+                        <h3 class="text-lg font-bold text-gray-900">ຄຳຂໍສົ່ງຄືນອຸປະກອນ</h3>
+                        <p class="mt-1 text-sm text-gray-500">ກວດສອບລາຍການທີ່ລໍຖ້າການອະນຸມັດ</p>
+                    </div>
+                </div>
+                <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
+                    <span class="inline-flex items-center justify-center gap-2 rounded-full border border-amber-200 bg-white px-3 py-2 text-sm font-semibold text-amber-800 shadow-sm">
+                        <span class="h-2 w-2 rounded-full bg-amber-500"></span>
+                        <?php echo number_format($return_total); ?> ລາຍການລໍຖ້າ
+                    </span>
+                    <form method="GET" class="flex items-center gap-2">
                     <input type="hidden" name="admin" value="requests">
                     <input type="hidden" name="tab" value="returns">
                     <input type="hidden" name="return_page" value="1">
-                    <input type="search" name="return_search" value="<?php echo htmlspecialchars($return_search, ENT_QUOTES, 'UTF-8'); ?>" placeholder="ຄົ້ນຫາຜູ້ສົ່ງ, ອຸປະກອນ, ພະແນກ..." class="w-full sm:w-72 px-3 py-2 border border-amber-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-300">
-                    <button type="submit" class="px-3 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-sm" title="ຄົ້ນຫາ">
+                    <label class="sr-only" for="returnSearch">ຄົ້ນຫາຄຳຂໍສົ່ງຄືນ</label>
+                    <input id="returnSearch" type="search" name="return_search" value="<?php echo htmlspecialchars($return_search, ENT_QUOTES, 'UTF-8'); ?>" placeholder="ຄົ້ນຫາຊື່, ອຸປະກອນ, ພະແນກ..." class="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm shadow-sm transition placeholder:text-gray-400 focus:border-amber-400 focus:outline-none focus:ring-4 focus:ring-amber-100 sm:w-72">
+                    <button type="submit" class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-600 text-white shadow-sm transition hover:bg-amber-700 focus:outline-none focus:ring-4 focus:ring-amber-200" title="ຄົ້ນຫາ" aria-label="ຄົ້ນຫາ">
                         <i class="fas fa-search"></i>
                     </button>
                     <?php if ($return_search !== ''): ?>
-                        <a href="?admin=requests&amp;tab=returns" class="px-3 py-2 border border-amber-200 text-amber-800 hover:bg-amber-100 rounded-lg text-sm" title="ລ້າງຄົ້ນຫາ">
+                        <a href="?admin=requests&amp;tab=returns" class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-gray-200 bg-white text-gray-500 shadow-sm transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600" title="ລ້າງຄົ້ນຫາ" aria-label="ລ້າງຄົ້ນຫາ">
                             <i class="fas fa-times"></i>
                         </a>
                     <?php endif; ?>
-                </form>
+                    </form>
+                </div>
             </div>
         </div>
         <div class="overflow-x-auto">
-            <table class="w-full text-left border-collapse">
+            <table class="w-full min-w-[1050px] border-collapse text-left">
                 <thead>
-                    <tr class="bg-gray-50 text-xs text-gray-500 uppercase font-semibold border-b">
-                        <th class="p-4">ວັນທີ / ຜູ້ສົ່ງຄືນ</th>
-                        <th class="p-4">ພະແນກ</th>
-                        <th class="p-4">ອຸປະກອນ</th>
-                        <th class="p-4">Serial Number</th>
-                        <th class="p-4 text-center">ຈຳນວນ</th>
-                        <th class="p-4 text-center">ສະພາບ</th>
-                        <th class="p-4 text-center">ສະຖານະ</th>
-                        <th class="p-4 text-center">ຈັດການ</th>
+                    <tr class="border-b border-gray-200 bg-gray-50 text-xs font-semibold uppercase tracking-wide text-gray-500">
+                        <th class="whitespace-nowrap px-4 py-3.5">ວັນທີ / ຜູ້ສົ່ງຄືນ</th>
+                        <th class="whitespace-nowrap px-4 py-3.5">ພະແນກ</th>
+                        <th class="px-4 py-3.5">ອຸປະກອນ</th>
+                        <th class="whitespace-nowrap px-4 py-3.5">Serial Number</th>
+                        <th class="whitespace-nowrap px-4 py-3.5 text-center">ຈຳນວນ</th>
+                        <th class="whitespace-nowrap px-4 py-3.5 text-center">ສະພາບ</th>
+                        <th class="whitespace-nowrap px-4 py-3.5 text-center">ສະຖານະ</th>
+                        <th class="whitespace-nowrap px-4 py-3.5 text-center">ຈັດການ</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-gray-100 text-sm">
                     <?php if (!empty($return_requests)): ?>
                         <?php foreach ($return_requests as $ret): ?>
-                            <tr class="hover:bg-gray-50">
-                                <td class="p-4">
-                                    <span class="font-bold text-gray-800 block"><?php echo htmlspecialchars($ret['user_name'] ?? 'ຜູ້ໃຊ້'); ?></span>
-                                    <span class="text-xs text-gray-400">📅 <?php echo date('d/m/Y H:i', strtotime($ret['created_at'])); ?></span>
+                            <tr class="transition-colors hover:bg-amber-50/40">
+                                <td class="whitespace-nowrap px-4 py-4">
+                                    <span class="block font-semibold text-gray-800"><?php echo htmlspecialchars($ret['user_name'] ?? 'ຜູ້ໃຊ້'); ?></span>
+                                    <span class="mt-1 block text-xs text-gray-400"><i class="far fa-calendar-alt mr-1"></i><?php echo date('d/m/Y H:i', strtotime($ret['created_at'])); ?></span>
                                 </td>
-                                <td class="p-4">
-                                    <span class="font-semibold text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded-lg text-xs">
+                                <td class="px-4 py-4">
+                                    <span class="inline-flex items-center gap-1.5 rounded-lg border border-indigo-100 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-700">
                                         <i class="fas fa-building text-indigo-500 mr-1"></i><?php echo htmlspecialchars($ret['department']); ?>
                                     </span>
                                 </td>
-                                <td class="p-4">
-                                    <div class="font-bold text-gray-800"><?php echo htmlspecialchars($ret['item_name']); ?></div>
-                                    <div class="text-xs text-gray-400 font-mono"><?php echo htmlspecialchars($ret['item_code']); ?></div>
-                                    <?php if (!empty($ret['reason'])): ?>
-                                        <p class="text-xs text-gray-500 italic mt-0.5">"<?php echo htmlspecialchars($ret['reason']); ?>"</p>
+                                <td class="max-w-xs px-4 py-4">
+                                    <div class="font-semibold text-gray-800"><?php echo htmlspecialchars($ret['item_name']); ?></div>
+                                    <div class="mt-1 inline-flex rounded bg-gray-100 px-1.5 py-0.5 font-mono text-xs text-gray-500"><?php echo htmlspecialchars($ret['item_code']); ?></div>
+                                    <?php if (!empty($ret['fixed_asset_id'])): ?>
+                                        <div class="mt-1.5 text-xs text-gray-500">
+                                            <?php echo htmlspecialchars(trim(($ret['fixed_asset_brand'] ?? '') . ' ' . ($ret['fixed_asset_model'] ?? ''))); ?>
+                                            <?php if (!empty($ret['asset_category'])): ?> · <?php echo htmlspecialchars($ret['asset_category']); ?><?php endif; ?>
+                                        </div>
                                     <?php endif; ?>
+                                    <?php if (!empty($ret['reason'])): ?>
+                                        <p class="mt-1.5 max-w-xs truncate text-xs italic text-gray-500" title="<?php echo htmlspecialchars($ret['reason'], ENT_QUOTES, 'UTF-8'); ?>"><?php echo htmlspecialchars($ret['reason']); ?></p>
+                                    <?php endif; ?>
+                                    <?php foreach ($return_request_attachments[(int)$ret['id']] ?? [] as $attachmentId): ?>
+                                        <a href="<?php echo htmlspecialchars(APP_BASE_URL . '/api/get_return_attachment.php?id=' . $attachmentId, ENT_QUOTES, 'UTF-8'); ?>"
+                                           target="_blank" rel="noopener noreferrer"
+                                           class="mt-2 mr-1 inline-flex items-center gap-1 rounded-md border border-sky-100 bg-sky-50 px-2 py-1 text-xs font-medium text-sky-700 transition hover:bg-sky-100">
+                                            <i class="fas fa-paperclip"></i> ເບິ່ງໄຟລ໌ແນບ
+                                        </a>
+                                    <?php endforeach; ?>
                                 </td>
-                                <td class="p-4 font-mono text-xs text-gray-700">
+                                <td class="whitespace-nowrap px-4 py-4 font-mono text-xs text-gray-700">
                                     <?php if (!empty($ret['serial_number'])): ?>
-                                        <span class="bg-gray-100 px-2 py-1 rounded border text-gray-800 font-semibold">
+                                        <span class="inline-flex rounded-md border border-gray-200 bg-gray-50 px-2 py-1 font-semibold text-gray-700">
                                             SN: <?php echo htmlspecialchars($ret['serial_number']); ?>
                                         </span>
                                     <?php else: ?>
-                                        <span class="text-gray-400 italic">-</span>
+                                        <span class="text-gray-300">—</span>
                                     <?php endif; ?>
                                 </td>
-                                <td class="p-4 text-center font-bold text-gray-800">
-                                    <?php echo number_format($ret['quantity']); ?> <?php echo htmlspecialchars($ret['unit']); ?>
+                                <td class="whitespace-nowrap px-4 py-4 text-center">
+                                    <span class="inline-flex min-w-14 items-center justify-center rounded-lg bg-gray-100 px-2.5 py-1.5 font-bold text-gray-700">
+                                        <?php echo number_format($ret['quantity']); ?> <span class="ml-1 text-xs font-medium text-gray-500"><?php echo htmlspecialchars($ret['unit']); ?></span>
+                                    </span>
                                 </td>
-                                <td class="p-4 text-center">
+                                <td class="whitespace-nowrap px-4 py-4 text-center">
                                     <?php 
                                     $cond_badges = [
                                         'good' => 'bg-emerald-50 text-emerald-700 border-emerald-200',
@@ -579,19 +714,21 @@ $tab = isset($_GET['tab']) ? $_GET['tab'] : 'pending';
                                     ];
                                     $ckey = $ret['item_condition'] ?? 'good';
                                     ?>
-                                    <span class="px-2.5 py-0.5 text-xs font-medium border rounded-md <?php echo $cond_badges[$ckey] ?? $cond_badges['good']; ?>">
+                                    <span class="inline-flex items-center px-2.5 py-1 text-xs font-semibold border rounded-full <?php echo $cond_badges[$ckey] ?? $cond_badges['good']; ?>">
                                         <?php echo $cond_labels[$ckey] ?? 'ດີ'; ?>
                                     </span>
                                 </td>
-                                <td class="p-4 text-center">
-                                    <span class="px-2.5 py-1 text-xs rounded-full bg-amber-100 text-amber-700 font-semibold animate-pulse">⏳ ລໍຖ້າອະນຸມັດ</span>
+                                <td class="whitespace-nowrap px-4 py-4 text-center">
+                                    <span class="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700">
+                                        <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>ລໍຖ້າ
+                                    </span>
                                 </td>
-                                <td class="p-4 text-center">
-                                    <div class="flex flex-col sm:flex-row items-center justify-center gap-2">
-                                        <button onclick="openApproveReturnModal(<?php echo (int)$ret['id']; ?>, <?php echo htmlspecialchars(json_encode($ret['item_name'] ?? '', JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_TAG | JSON_HEX_AMP), ENT_QUOTES, 'UTF-8'); ?>, <?php echo (int)$ret['quantity']; ?>)" class="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-medium transition shadow-sm flex items-center gap-1">
+                                <td class="whitespace-nowrap px-4 py-4 text-center">
+                                    <div class="flex items-center justify-center gap-2">
+                                        <button onclick="openApproveReturnModal(<?php echo (int)$ret['id']; ?>, <?php echo htmlspecialchars(json_encode($ret['item_name'] ?? '', JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_TAG | JSON_HEX_AMP), ENT_QUOTES, 'UTF-8'); ?>, <?php echo (int)$ret['quantity']; ?>, false, <?php echo !empty($ret['fixed_asset_id']) ? 'true' : 'false'; ?>)" class="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus:ring-4 focus:ring-emerald-100">
                                             <i class="fas fa-check-circle"></i> ອະນຸມັດ
                                         </button>
-                                        <button type="button" onclick="openRejectReturnModal(<?php echo (int)$ret['id']; ?>)" class="bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 rounded-lg text-xs font-medium transition shadow-sm flex items-center gap-1">
+                                        <button type="button" onclick="openRejectReturnModal(<?php echo (int)$ret['id']; ?>)" class="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-700 transition hover:bg-rose-50 focus:outline-none focus:ring-4 focus:ring-rose-100">
                                             <i class="fas fa-times-circle"></i> ປະຕິເສດ
                                         </button>
                                     </div>
@@ -600,12 +737,16 @@ $tab = isset($_GET['tab']) ? $_GET['tab'] : 'pending';
                         <?php endforeach; ?>
                     <?php else: ?>
                         <tr>
-                            <td colspan="8" class="p-8 text-center text-gray-400">
-                                <div class="flex flex-col items-center gap-3">
-                                    <span><?php echo $return_search !== '' ? 'ບໍ່ມີຂໍ້ມູນ' : 'ບໍ່ມີຄຳຂໍສົ່ງຄືນອຸປະກອນທີ່ລໍຖ້າອະນຸມັດ'; ?></span>
+                            <td colspan="8" class="px-6 py-16 text-center">
+                                <div class="mx-auto flex max-w-sm flex-col items-center">
+                                    <span class="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gray-100 text-gray-400">
+                                        <i class="fas fa-inbox text-2xl"></i>
+                                    </span>
+                                    <span class="font-semibold text-gray-700"><?php echo $return_search !== '' ? 'ບໍ່ພົບລາຍການທີ່ຄົ້ນຫາ' : 'ບໍ່ມີຄຳຂໍສົ່ງຄືນ'; ?></span>
+                                    <span class="mt-1 text-sm text-gray-400"><?php echo $return_search !== '' ? 'ລອງປ່ຽນຄຳຄົ້ນຫາ ຫຼືລ້າງການຄົ້ນຫາ' : 'ລາຍການທີ່ລໍຖ້າອະນຸມັດຈະສະແດງຢູ່ບ່ອນນີ້'; ?></span>
                                     <?php if ($return_search !== ''): ?>
-                                        <a href="?admin=requests&amp;tab=returns" class="inline-flex items-center gap-2 px-3 py-2 border border-gray-300 rounded-lg text-gray-600 hover:bg-gray-50">
-                                            <i class="fas fa-arrow-left"></i> ກັບຄືນ
+                                        <a href="?admin=requests&amp;tab=returns" class="mt-4 inline-flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-600 shadow-sm transition hover:bg-gray-50">
+                                            <i class="fas fa-times"></i> ລ້າງການຄົ້ນຫາ
                                         </a>
                                     <?php endif; ?>
                                 </div>
@@ -616,24 +757,24 @@ $tab = isset($_GET['tab']) ? $_GET['tab'] : 'pending';
             </table>
         </div>
         <?php if ($return_total > 0): ?>
-            <div class="p-4 border-t border-gray-100 flex flex-col sm:flex-row items-center justify-between gap-3 text-sm text-gray-600">
+            <div class="flex flex-col items-center justify-between gap-3 border-t border-gray-100 bg-gray-50/70 p-4 text-sm text-gray-500 sm:flex-row">
                 <span>ສະແດງ <?php echo $return_offset + 1; ?>-<?php echo min($return_offset + $return_page_size, $return_total); ?> ຈາກ <?php echo $return_total; ?> ລາຍການ (10 ລາຍການ/ໜ້າ)</span>
                 <div class="flex items-center gap-2">
                     <?php if ($return_page > 1): ?>
-                        <a href="?admin=requests&amp;tab=returns&amp;return_page=<?php echo $return_page - 1; ?>&amp;return_search=<?php echo rawurlencode($return_search); ?>" class="px-3 py-1.5 border rounded-lg hover:bg-gray-50">ກ່ອນໜ້າ</a>
+                        <a href="?admin=requests&amp;tab=returns&amp;return_page=<?php echo $return_page - 1; ?>&amp;return_search=<?php echo rawurlencode($return_search); ?>" class="rounded-lg border border-gray-200 bg-white px-3 py-2 font-medium text-gray-600 shadow-sm transition hover:border-amber-300 hover:text-amber-700">ກ່ອນໜ້າ</a>
                     <?php else: ?>
-                        <span class="px-3 py-1.5 border rounded-lg text-gray-300">ກ່ອນໜ້າ</span>
+                        <span class="rounded-lg border border-gray-200 bg-gray-100 px-3 py-2 text-gray-300">ກ່ອນໜ້າ</span>
                     <?php endif; ?>
-                    <span class="px-2">ໜ້າ <?php echo $return_page; ?> / <?php echo $return_page_count; ?></span>
+                    <span class="px-1 font-medium text-gray-600"><?php echo $return_page; ?> / <?php echo $return_page_count; ?></span>
                     <?php if ($return_page < $return_page_count): ?>
-                        <a href="?admin=requests&amp;tab=returns&amp;return_page=<?php echo $return_page + 1; ?>&amp;return_search=<?php echo rawurlencode($return_search); ?>" class="px-3 py-1.5 border rounded-lg hover:bg-gray-50">ຖັດໄປ</a>
+                        <a href="?admin=requests&amp;tab=returns&amp;return_page=<?php echo $return_page + 1; ?>&amp;return_search=<?php echo rawurlencode($return_search); ?>" class="rounded-lg border border-gray-200 bg-white px-3 py-2 font-medium text-gray-600 shadow-sm transition hover:border-amber-300 hover:text-amber-700">ຖັດໄປ</a>
                     <?php else: ?>
-                        <span class="px-3 py-1.5 border rounded-lg text-gray-300">ຖັດໄປ</span>
+                        <span class="rounded-lg border border-gray-200 bg-gray-100 px-3 py-2 text-gray-300">ຖັດໄປ</span>
                     <?php endif; ?>
                 </div>
             </div>
         <?php endif; ?>
-    </div>
+    </section>
 </div>
 
 <!-- 3. ອະນຸມັດເບີກແລ້ວ -->
@@ -828,12 +969,17 @@ $tab = isset($_GET['tab']) ? $_GET['tab'] : 'pending';
 </div>
 
 <!-- Modal ອະນຸມັດຮັບຄືນອຸປະກອນ -->
-<div id="modalApproveReturn" class="fixed inset-0 bg-black/50 hidden flex items-center justify-center p-4 z-50">
-    <div class="bg-white rounded-xl max-w-sm w-full p-6 space-y-4 shadow-xl">
-        <h3 class="text-lg font-bold text-gray-800 border-b pb-2 flex items-center gap-2">
-            <i class="fas fa-box-open text-emerald-600"></i>
-            ຢືນຢັນການອະນຸມັດຮັບຄືນ
-        </h3>
+<div id="modalApproveReturn" class="fixed inset-0 z-50 hidden flex items-center justify-center bg-gray-950/50 p-4 backdrop-blur-sm">
+    <div class="w-full max-w-md space-y-5 rounded-2xl border border-gray-100 bg-white p-6 shadow-2xl">
+        <div class="flex items-start gap-3">
+            <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
+                <i class="fas fa-box-open text-lg"></i>
+            </span>
+            <div>
+                <h3 class="text-lg font-bold text-gray-900">ຢືນຢັນການອະນຸມັດຮັບຄືນ</h3>
+                <p class="mt-1 text-sm text-gray-500">ກວດສອບຂໍ້ມູນກ່ອນຢືນຢັນລາຍການ</p>
+            </div>
+        </div>
         <form method="POST" class="space-y-3">
             <input type="hidden" name="csrf_token" value="<?php echo function_exists('generateCSRFToken') ? generateCSRFToken() : ''; ?>">
             <input type="hidden" name="action_approve_return" value="1">
@@ -841,18 +987,54 @@ $tab = isset($_GET['tab']) ? $_GET['tab'] : 'pending';
             <input type="hidden" name="return_page" value="<?php echo $return_page; ?>">
             <input type="hidden" name="return_search" value="<?php echo htmlspecialchars($return_search, ENT_QUOTES, 'UTF-8'); ?>">
 
-            <p class="text-sm text-gray-600">ອຸປະກອນ: <span id="approve_item_name" class="font-bold text-gray-800"></span></p>
-            <p class="text-sm text-gray-600">ຈຳນວນທີ່ຈະບວກເຂົ້າ: <span id="approve_item_qty" class="font-bold text-emerald-600"></span></p>
-            <p class="text-sm text-gray-600">ປາຍທາງການບວກສະຕັອກ: <span id="approve_item_target" class="font-bold text-indigo-600"></span></p>
+            <div class="space-y-3 rounded-xl border border-gray-100 bg-gray-50 p-4">
+                <div>
+                    <p class="text-xs font-medium text-gray-500">ອຸປະກອນ</p>
+                    <p id="approve_item_name" class="mt-0.5 font-semibold text-gray-900"></p>
+                </div>
+                <div class="flex items-center justify-between border-t border-gray-200 pt-3">
+                    <p class="text-sm text-gray-600">ຈຳນວນທີ່ຈະອະນຸມັດ</p>
+                    <p id="approve_item_qty" class="font-bold text-emerald-700"></p>
+                </div>
+                <div class="border-t border-gray-200 pt-3">
+                    <p class="text-xs font-medium text-gray-500">ການຈັດການ</p>
+                    <p id="approve_item_target" class="mt-0.5 text-sm font-semibold text-indigo-700"></p>
+                </div>
+            </div>
+
+            <div id="approveAssetDestinationWrap" class="hidden">
+                <label for="approveAssetDestination" class="block text-xs font-semibold text-gray-600 mb-1">ພະແນກ/ສາງຮັບຄືນ *</label>
+                <div id="approveAssetDestinationControl" class="relative">
+                    <input type="text" id="approveAssetDestination" name="return_destination" maxlength="200" disabled
+                           autocomplete="off" role="combobox" aria-autocomplete="list" aria-haspopup="listbox"
+                           aria-controls="returnDepartmentOptions" aria-expanded="false"
+                           placeholder="ເລືອກພະແນກ ຫຼືພິມຊື່ສາງ..."
+                           class="w-full rounded-xl border border-gray-200 bg-white p-2.5 pr-10 text-sm shadow-sm transition focus:border-emerald-400 focus:outline-none focus:ring-4 focus:ring-emerald-100">
+                    <i class="fas fa-chevron-down pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-xs text-gray-400"></i>
+                    <div id="returnDepartmentOptions" role="listbox" aria-label="ລາຍຊື່ພະແນກ"
+                         class="absolute z-30 mt-2 hidden max-h-56 w-full overflow-y-auto rounded-xl border border-gray-200 bg-white p-1.5 shadow-xl">
+                        <?php foreach ($return_departments as $returnDepartment): ?>
+                            <button type="button" role="option"
+                                    data-department="<?php echo htmlspecialchars($returnDepartment, ENT_QUOTES, 'UTF-8'); ?>"
+                                    class="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm text-gray-700 transition hover:bg-emerald-50 hover:text-emerald-800 focus:bg-emerald-50 focus:outline-none">
+                                <i class="fas fa-building w-4 text-center text-gray-400"></i>
+                                <span><?php echo htmlspecialchars($returnDepartment, ENT_QUOTES, 'UTF-8'); ?></span>
+                            </button>
+                        <?php endforeach; ?>
+                        <p id="returnDepartmentEmpty" class="hidden px-3 py-3 text-center text-sm text-gray-400">ບໍ່ພົບພະແນກ — ສາມາດພິມຊື່ສາງເອງໄດ້</p>
+                    </div>
+                </div>
+                <p class="mt-1.5 text-xs text-gray-400">ເລືອກພະແນກຈາກລາຍການ ຫຼືພິມຊື່ສາງຮັບຄືນເອງ</p>
+            </div>
 
             <div>
                 <label class="block text-xs font-semibold text-gray-600 mb-1">ໝາຍເຫດ Admin (ຖ້າມີ)</label>
-                <textarea name="admin_note" rows="2" class="w-full p-2 border text-sm rounded-lg" placeholder="ກວດເຊັກສະພາບຮຽບຮ້ອຍແລ້ວ..."></textarea>
+                <textarea name="admin_note" rows="2" class="w-full rounded-xl border border-gray-200 p-2.5 text-sm focus:border-emerald-400 focus:outline-none focus:ring-4 focus:ring-emerald-100" placeholder="ກວດເຊັກສະພາບຮຽບຮ້ອຍແລ້ວ..."></textarea>
             </div>
 
-            <div class="flex justify-end gap-2 pt-2 border-t">
-                <button type="button" onclick="document.getElementById('modalApproveReturn').classList.add('hidden')" class="px-4 py-2 border rounded-lg text-sm text-gray-600">ຍົກເລີກ</button>
-                <button type="submit" class="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-medium shadow-sm">
+            <div class="flex justify-end gap-2 border-t border-gray-100 pt-4">
+                <button type="button" onclick="document.getElementById('modalApproveReturn').classList.add('hidden')" class="rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-sm font-medium text-gray-600 transition hover:bg-gray-50">ຍົກເລີກ</button>
+                <button type="submit" class="rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus:ring-4 focus:ring-emerald-100">
                     <i class="fas fa-check"></i> ຢືນຢັນອະນຸມັດ
                 </button>
             </div>
@@ -860,12 +1042,17 @@ $tab = isset($_GET['tab']) ? $_GET['tab'] : 'pending';
     </div>
 </div>
 
-<div id="modalRejectReturn" class="fixed inset-0 bg-black/50 hidden flex items-center justify-center p-4 z-50">
-    <div class="bg-white rounded-xl max-w-sm w-full p-6 space-y-4 shadow-xl">
-        <h3 class="text-lg font-bold text-gray-800 border-b pb-2 flex items-center gap-2">
-            <i class="fas fa-circle-xmark text-rose-600"></i>
-            ຢືນຢັນການປະຕິເສດຄຳຂໍສົ່ງຄືນ
-        </h3>
+<div id="modalRejectReturn" class="fixed inset-0 z-50 hidden flex items-center justify-center bg-gray-950/50 p-4 backdrop-blur-sm">
+    <div class="w-full max-w-md space-y-5 rounded-2xl border border-gray-100 bg-white p-6 shadow-2xl">
+        <div class="flex items-start gap-3">
+            <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
+                <i class="fas fa-circle-xmark text-lg"></i>
+            </span>
+            <div>
+                <h3 class="text-lg font-bold text-gray-900">ຢືນຢັນການປະຕິເສດຄຳຂໍສົ່ງຄືນ</h3>
+                <p class="mt-1 text-sm text-gray-500">ລະບຸເຫດຜົນເພື່ອແຈ້ງໃຫ້ຜູ້ຂໍຮັບຮູ້</p>
+            </div>
+        </div>
         <form method="POST" class="space-y-3">
             <input type="hidden" name="csrf_token" value="<?php echo function_exists('generateCSRFToken') ? generateCSRFToken() : ''; ?>">
             <input type="hidden" name="action_reject_return" value="1">
@@ -874,11 +1061,11 @@ $tab = isset($_GET['tab']) ? $_GET['tab'] : 'pending';
             <input type="hidden" name="return_search" value="<?php echo htmlspecialchars($return_search, ENT_QUOTES, 'UTF-8'); ?>">
             <div>
                 <label for="reject_return_note" class="block text-xs font-semibold text-gray-600 mb-1">ເຫດຜົນການປະຕິເສດ (ຖ້າມີ)</label>
-                <textarea id="reject_return_note" name="admin_note" rows="3" class="w-full p-2 border text-sm rounded-lg" placeholder="ລະບຸເຫດຜົນ..."></textarea>
+                <textarea id="reject_return_note" name="admin_note" rows="3" class="w-full rounded-xl border border-gray-200 p-2.5 text-sm focus:border-rose-400 focus:outline-none focus:ring-4 focus:ring-rose-100" placeholder="ລະບຸເຫດຜົນ..."></textarea>
             </div>
-            <div class="flex justify-end gap-2 pt-2 border-t">
-                <button type="button" onclick="document.getElementById('modalRejectReturn').classList.add('hidden')" class="px-4 py-2 border rounded-lg text-sm text-gray-600">ຍົກເລີກ</button>
-                <button type="submit" class="bg-rose-600 hover:bg-rose-700 text-white px-4 py-2 rounded-lg text-sm font-medium shadow-sm">
+            <div class="flex justify-end gap-2 border-t border-gray-100 pt-4">
+                <button type="button" onclick="document.getElementById('modalRejectReturn').classList.add('hidden')" class="rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-sm font-medium text-gray-600 transition hover:bg-gray-50">ຍົກເລີກ</button>
+                <button type="submit" class="rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-rose-700 focus:outline-none focus:ring-4 focus:ring-rose-100">
                     <i class="fas fa-times-circle"></i> ຢືນຢັນປະຕິເສດ
                 </button>
             </div>
@@ -903,15 +1090,74 @@ function closeStatusModal() {
     document.getElementById('statusModal').classList.add('hidden');
 }
 
-function openApproveReturnModal(id, itemName, qty, condition) {
+function openApproveReturnModal(id, itemName, qty, condition, isFixedAsset) {
     document.getElementById('approve_return_id').value = id;
     document.getElementById('approve_item_name').textContent = itemName;
     document.getElementById('approve_item_qty').textContent = qty;
-    
-    // ບວກເຂົ້າ quantity ເກົ່າສະເໝີ ທຸກສະພາບ
-    document.getElementById('approve_item_target').textContent = 'ສະຕັອກເກົ່າ (quantity)';
+    const destinationWrap = document.getElementById('approveAssetDestinationWrap');
+    const destinationInput = document.getElementById('approveAssetDestination');
+    destinationWrap.classList.toggle('hidden', !isFixedAsset);
+    destinationInput.disabled = !isFixedAsset;
+    destinationInput.required = isFixedAsset;
+    destinationInput.value = '';
+    closeReturnDepartmentOptions();
+    document.getElementById('approve_item_target').textContent = isFixedAsset
+        ? 'ຍ້າຍ fixed asset ໄປປາຍທາງທີ່ລະບຸ'
+        : 'ສະຕັອກເກົ່າ (quantity)';
     document.getElementById('modalApproveReturn').classList.remove('hidden');
 }
+
+function showReturnDepartmentOptions() {
+    const input = document.getElementById('approveAssetDestination');
+    const options = document.getElementById('returnDepartmentOptions');
+    const emptyState = document.getElementById('returnDepartmentEmpty');
+    const filter = input.value.trim().toLocaleLowerCase();
+    let visibleCount = 0;
+
+    options.querySelectorAll('[data-department]').forEach(function (option) {
+        const matches = option.dataset.department.toLocaleLowerCase().includes(filter);
+        option.hidden = !matches;
+        if (matches) visibleCount++;
+    });
+
+    emptyState.classList.toggle('hidden', visibleCount > 0);
+    options.classList.remove('hidden');
+    input.setAttribute('aria-expanded', 'true');
+}
+
+function closeReturnDepartmentOptions() {
+    const options = document.getElementById('returnDepartmentOptions');
+    const input = document.getElementById('approveAssetDestination');
+    options.classList.add('hidden');
+    input.setAttribute('aria-expanded', 'false');
+}
+
+document.getElementById('approveAssetDestination').addEventListener('focus', showReturnDepartmentOptions);
+document.getElementById('approveAssetDestination').addEventListener('input', showReturnDepartmentOptions);
+document.getElementById('approveAssetDestination').addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') {
+        closeReturnDepartmentOptions();
+    } else if (event.key === 'ArrowDown') {
+        const firstOption = document.querySelector('#returnDepartmentOptions [data-department]:not([hidden])');
+        if (firstOption) {
+            event.preventDefault();
+            firstOption.focus();
+        }
+    }
+});
+document.getElementById('returnDepartmentOptions').addEventListener('click', function (event) {
+    const option = event.target.closest('[data-department]');
+    if (!option) return;
+
+    const input = document.getElementById('approveAssetDestination');
+    input.value = option.dataset.department;
+    input.focus();
+    closeReturnDepartmentOptions();
+});
+document.addEventListener('click', function (event) {
+    const control = document.getElementById('approveAssetDestinationControl');
+    if (control && !control.contains(event.target)) closeReturnDepartmentOptions();
+});
 
 function openRejectReturnModal(id) {
     document.getElementById('reject_return_id').value = id;
@@ -920,27 +1166,12 @@ function openRejectReturnModal(id) {
 }
 
 function printRequestDraft(reqId) {
-    const printWindow = window.open('', '_blank', 'height=900,width=1000');
-
-    fetch(`api/get_request_print.php?id=${reqId}`)
-        .then(response => {
-            if (!response.ok) throw new Error('Request print not available');
-            return response.text();
-        })
-        .then(html => {
-            printWindow.document.open();
-            printWindow.document.write(html);
-            printWindow.document.close();
-            printWindow.focus();
-            setTimeout(() => {
-                printWindow.print();
-                printWindow.close();
-            }, 600);
-        })
-        .catch(() => {
-            if (printWindow) printWindow.close();
-            alert('ບໍ່ສາມາດພິມໃບເບີກໄດ້ຕາມເງື່ອນໄຂຂອງລະບົບ');
-        });
+    fetchAndPrintReport(`api/get_request_print.php?id=${encodeURIComponent(reqId)}`, {
+        features: 'height=900,width=1000',
+        closeAfterPrint: true
+    }).catch(() => {
+        alert('ບໍ່ສາມາດພິມໃບເບີກໄດ້ຕາມເງື່ອນໄຂຂອງລະບົບ');
+    });
 }
 
 function showRequestDetail(id) {

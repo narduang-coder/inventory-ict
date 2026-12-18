@@ -3,7 +3,7 @@ Options -Indexes
 <IfModule mod_rewrite.c>
     RewriteEngine On
     RewriteRule ^(?:\.env(?:\..*)?|composer\.(?:json|lock)|.*\.sql)$ - [F,L,NC]
-    RewriteRule ^(?:includes|database|logs|docs)(?:/|$) - [F,L,NC]
+    RewriteRule ^(?:includes|database|logs|docs|reports)(?:/|$) - [F,L,NC]
     RewriteRule ^migration_runner\.php$ - [F,L,NC]
 </IfModule>
 
