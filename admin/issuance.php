@@ -347,7 +347,7 @@ $assetHistory = $assetHistoryStmt->fetchAll(PDO::FETCH_ASSOC);
 <div class="overflow-x-auto rounded-xl border bg-white shadow-sm">
     <div class="flex flex-col gap-3 border-b bg-gray-50 px-4 py-3 md:flex-row md:items-center md:justify-between">
         <h2 class="font-bold text-gray-800">
-            <i class="fas fa-clock-rotate-left mr-2 text-indigo-600"></i>ປະຫວັດການເບີກ-ຍ້າຍຄຸກພັນ
+            <i class="fas fa-clock-rotate-left mr-2 text-indigo-600"></i>ປະຫວັດການເບີກ-ຍ້າຍອຸປະກອນ
         </h2>
         <form method="GET" class="flex flex-wrap items-center gap-2">
             <input type="hidden" name="admin" value="issuance">

@@ -98,7 +98,50 @@ function recordFixedAssetHistory(PDO $pdo, int $assetId, string $action, array $
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    if (!verifyCSRFToken($_POST['csrf_token'] ?? '')) {
+    if (isset($_POST['add_fixed_asset_location'])) {
+        header('Content-Type: application/json; charset=utf-8');
+        if (!verifyCSRFToken($_POST['csrf_token'] ?? '')) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'message' => 'ຄຳຂໍບໍ່ຖືກຕ້ອງ']);
+            exit;
+        }
+
+        $locationName = trim($_POST['location_name'] ?? '');
+        if ($locationName === '') {
+            http_response_code(422);
+            echo json_encode(['success' => false, 'message' => 'ກະລຸນາປ້ອນຊື່ສະຖານທີ່']);
+            exit;
+        }
+
+        try {
+            $checkStmt = $pdo->prepare('SELECT id FROM locations WHERE location_name = ? LIMIT 1');
+            $checkStmt->execute([$locationName]);
+            $existingLocationId = $checkStmt->fetchColumn();
+            if ($existingLocationId !== false) {
+                echo json_encode([
+                    'success' => true,
+                    'name' => (string)$locationName,
+                    'message' => 'ສະຖານທີ່ນີ້ມີຢູ່ແລ້ວ',
+                    'existing' => true,
+                ]);
+                exit;
+            }
+
+            $insertStmt = $pdo->prepare('INSERT INTO locations (location_name) VALUES (?)');
+            $insertStmt->execute([$locationName]);
+            echo json_encode([
+                'success' => true,
+                'name' => (string)$locationName,
+                'message' => 'ເພີ່ມສະຖານທີ່ສຳເລັດ',
+                'existing' => false,
+            ]);
+        } catch (Throwable $e) {
+            error_log('Fixed asset location add failed: ' . $e->getMessage());
+            http_response_code(500);
+            echo json_encode(['success' => false, 'message' => 'ບໍ່ສາມາດເພີ່ມສະຖານທີ່ໄດ້']);
+        }
+        exit;
+    } elseif (!verifyCSRFToken($_POST['csrf_token'] ?? '')) {
         showAlert('ຄຳຂໍບໍ່ຖືກຕ້ອງກະລຸນາລອງໃໝ່', 'error');
     } elseif (isset($_POST['save_asset'])) {
         $id = (int)($_POST['asset_id'] ?? 0);
@@ -424,10 +467,18 @@ $alert = getAlert();
                     ENT_QUOTES,
                     'UTF-8'
                 );
+                $detailUrl = appUrl('/fixed_asset_detail.php?id=' . (int)$asset['id']);
+                $detailUrlJson = htmlspecialchars(
+                    json_encode($detailUrl, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT),
+                    ENT_QUOTES,
+                    'UTF-8'
+                );
                 ?>
                 <tr class="asset-row border-t hover:bg-gray-50"
                     data-search="<?php echo htmlspecialchars(mb_strtolower($searchText), ENT_QUOTES, 'UTF-8'); ?>"
-                    data-department="<?php echo htmlspecialchars($asset['department'] ?? '', ENT_QUOTES, 'UTF-8'); ?>">
+                    data-department="<?php echo htmlspecialchars($asset['department'] ?? '', ENT_QUOTES, 'UTF-8'); ?>"
+                    data-asset-tag="<?php echo htmlspecialchars($asset['asset_tag'] ?? '', ENT_QUOTES, 'UTF-8'); ?>"
+                    data-detail-url="<?php echo htmlspecialchars($detailUrl, ENT_QUOTES, 'UTF-8'); ?>">
                     <td class="whitespace-nowrap px-3 py-3 font-mono font-semibold text-blue-700"><?php echo htmlspecialchars($asset['asset_tag'] ?? '', ENT_QUOTES, 'UTF-8'); ?></td>
                     <td class="px-3 py-3">
                         <div class="font-medium text-gray-800"><?php echo htmlspecialchars($asset['name'], ENT_QUOTES, 'UTF-8'); ?></div>
@@ -468,7 +519,7 @@ $alert = getAlert();
                     </td>
                     <td class="whitespace-nowrap px-3 py-3 text-center">
                         <?php if (!empty($asset['asset_tag'])): ?>
-                            <button type="button" onclick='showFixedAssetQR(<?php echo $assetTagJson; ?>, <?php echo $assetNameJson; ?>)'
+                            <button type="button" onclick='showFixedAssetQR(<?php echo $assetTagJson; ?>, <?php echo $assetNameJson; ?>, <?php echo $detailUrlJson; ?>)'
                                     class="text-blue-600 hover:text-blue-800" title="ເບິ່ງ QR Code">
                                 <i class="fas fa-qrcode text-xl"></i>
                             </button>
@@ -559,14 +610,30 @@ $alert = getAlert();
                         <?php endforeach; ?>
                     </select>
                 </label>
-                <label class="text-sm font-medium text-gray-700">ສະຖານທີ່<span class="text-red-500">*</span>
-                    <select name="location" id="asset_location" required class="mt-1 w-full rounded-lg border p-2">
-                        <option value="">-- ເລືອກສະຖານທີ່ --</option>
-                        <?php foreach ($locations as $locationName): ?>
-                            <option value="<?php echo htmlspecialchars($locationName, ENT_QUOTES, 'UTF-8'); ?>"><?php echo htmlspecialchars($locationName, ENT_QUOTES, 'UTF-8'); ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                </label>
+                <div class="text-sm font-medium text-gray-700">
+                    <label for="asset_location">ສະຖານທີ່<span class="text-red-500">*</span></label>
+                    <div class="mt-1 flex gap-2">
+                        <select name="location" id="asset_location" required class="w-full rounded-lg border p-2">
+                            <option value="">-- ເລືອກສະຖານທີ່ --</option>
+                            <?php foreach ($locations as $locationName): ?>
+                                <option value="<?php echo htmlspecialchars($locationName, ENT_QUOTES, 'UTF-8'); ?>"><?php echo htmlspecialchars($locationName, ENT_QUOTES, 'UTF-8'); ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                        <button type="button" onclick="toggleFixedAssetLocationForm()" class="shrink-0 rounded-lg bg-emerald-600 px-3 text-white hover:bg-emerald-700" title="ເພີ່ມສະຖານທີ່ໃໝ່">
+                            <i class="fas fa-plus"></i>
+                        </button>
+                    </div>
+                    <div id="fixedAssetLocationForm" class="mt-2 hidden rounded-lg border border-emerald-200 bg-emerald-50 p-2">
+                        <div class="flex gap-2">
+                            <input type="text" id="newFixedAssetLocation" maxlength="200" placeholder="ຊື່ສະຖານທີ່ໃໝ່" class="min-w-0 flex-1 rounded-lg border p-2">
+                            <button type="button" onclick="addFixedAssetLocation()" class="rounded-lg bg-emerald-600 px-3 py-2 text-sm text-white hover:bg-emerald-700">ບັນທຶກ</button>
+                            <button type="button" onclick="toggleFixedAssetLocationForm(false)" class="rounded-lg border px-3 py-2 text-sm text-gray-600 hover:bg-white" title="ຍົກເລີກ">
+                                <i class="fas fa-times"></i>
+                            </button>
+                        </div>
+                        <p id="fixedAssetLocationStatus" class="mt-1 text-xs" role="status" aria-live="polite"></p>
+                    </div>
+                </div>
                 <label class="text-sm font-medium text-gray-700" >ຜູ້ຮັບຜິດຊອບ/ນຳໃຊ້ 
                     <input type="text" name="custodian" id="asset_custodian" maxlength="200" readonly class="mt-1 w-full rounded-lg border border-gray-200 bg-gray-100 text-gray-500 cursor-not-allowed p-2">
                 </label>
@@ -647,8 +714,9 @@ let currentFixedAssetQRValue = '';
 let currentFixedAssetQRName = '';
 let currentFixedAssetBarcode = '';
 let currentFixedAssetBarcodeName = '';
+let fixedAssetQRDetailUrl = '';
 
-function showFixedAssetQR(assetTag, name) {
+function showFixedAssetQR(assetTag, name, detailUrl) {
     if (!assetTag) {
         alert('ບໍ່ມີລະຫັດຊັບສິນສຳລັບສ້າງ QR Code');
         return;
@@ -656,6 +724,7 @@ function showFixedAssetQR(assetTag, name) {
 
     currentFixedAssetQRValue = assetTag;
     currentFixedAssetQRName = name;
+    fixedAssetQRDetailUrl = detailUrl || '';
     document.getElementById('fixedAssetQRTag').textContent = assetTag;
     document.getElementById('fixedAssetQRName').textContent = name;
     updateFixedAssetQR();
@@ -666,7 +735,7 @@ function showFixedAssetQR(assetTag, name) {
 function updateFixedAssetQR() {
     const size = document.getElementById('fixedAssetQRSize').value;
     const qrUrl = 'https://api.qrserver.com/v1/create-qr-code/?size=' + size + 'x' + size +
-        '&data=' + encodeURIComponent(currentFixedAssetQRValue);
+        '&data=' + encodeURIComponent(fixedAssetQRDetailUrl || currentFixedAssetQRValue);
     document.getElementById('fixedAssetQRImage').src = qrUrl;
 }
 
@@ -840,6 +909,7 @@ function openAssetModal() {
     document.getElementById('assetForm').reset();
     document.getElementById('asset_id').value = '';
     document.getElementById('assetModalTitle').textContent = 'ເພີ່ມ ຊຄທ';
+    toggleFixedAssetLocationForm(false);
     const modal = document.getElementById('assetModal');
     modal.classList.remove('hidden');
     modal.classList.add('flex');
@@ -870,6 +940,65 @@ function closeAssetModal() {
     const modal = document.getElementById('assetModal');
     modal.classList.add('hidden');
     modal.classList.remove('flex');
+}
+
+function toggleFixedAssetLocationForm(forceOpen) {
+    const form = document.getElementById('fixedAssetLocationForm');
+    const shouldOpen = typeof forceOpen === 'boolean' ? forceOpen : form.classList.contains('hidden');
+    form.classList.toggle('hidden', !shouldOpen);
+    if (shouldOpen) {
+        document.getElementById('fixedAssetLocationStatus').textContent = '';
+        document.getElementById('newFixedAssetLocation').value = '';
+        document.getElementById('newFixedAssetLocation').focus();
+    }
+}
+
+async function addFixedAssetLocation() {
+    const input = document.getElementById('newFixedAssetLocation');
+    const status = document.getElementById('fixedAssetLocationStatus');
+    const locationName = input.value.trim();
+    if (!locationName) {
+        status.textContent = 'ກະລຸນາປ້ອນຊື່ສະຖານທີ່';
+        status.className = 'mt-1 text-xs text-rose-600';
+        input.focus();
+        return;
+    }
+
+    status.textContent = 'ກຳລັງບັນທຶກ...';
+    status.className = 'mt-1 text-xs text-gray-500';
+    const formData = new FormData();
+    formData.append('add_fixed_asset_location', '1');
+    formData.append('location_name', locationName);
+    formData.append('csrf_token', document.querySelector('#assetForm input[name="csrf_token"]').value);
+
+    try {
+        const response = await fetch(window.location.href, {
+            method: 'POST',
+            body: formData,
+            headers: { 'Accept': 'application/json' },
+            credentials: 'same-origin'
+        });
+        const result = await response.json();
+        if (!response.ok || !result.success) {
+            throw new Error(result.message || 'ບໍ່ສາມາດເພີ່ມສະຖານທີ່ໄດ້');
+        }
+
+        const select = document.getElementById('asset_location');
+        let option = Array.from(select.options).find(function (item) {
+            return item.value === result.name;
+        });
+        if (!option) {
+            option = new Option(result.name, result.name);
+            select.add(option);
+        }
+        select.value = result.name;
+        status.textContent = result.message;
+        status.className = 'mt-1 text-xs text-emerald-600';
+        setTimeout(function () { toggleFixedAssetLocationForm(false); }, 500);
+    } catch (error) {
+        status.textContent = error.message;
+        status.className = 'mt-1 text-xs text-rose-600';
+    }
 }
 
 function filterAssets() {
