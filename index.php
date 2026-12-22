@@ -61,6 +61,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <link rel="stylesheet" href="assets/css/style.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Lao:wght@100..900&display=swap" rel="stylesheet">
+    <link rel="icon" type="image/png" sizes="32x32" href="/assets/uploads/logos/ict-inventory-logo.png?v=2">
+    <link rel="apple-touch-icon" sizes="180x180" href="/assets/uploads/logos/ict-inventory-logo.png?v=2">
     <style>
         body {
             font-family: 'Noto Sans Lao', sans-serif;
