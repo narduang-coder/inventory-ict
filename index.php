@@ -17,12 +17,8 @@ $stmt->execute();
 $school = $stmt->fetch();
 
 // ໃຊ້ໂລໂກ້ໃໝ່ສຳລັບທັງ Favicon ແລະ ໂລໂກ້ໃນກ່ອງ Login (ໃຊ້ໄດ້ທັງ Localhost ແລະ Server)
-$logoRel = 'assets/uploads/logos/ICT Inventory Management Logo.png';
-$logoDiskPath = __DIR__ . '/' . ltrim($logoRel, '/');
-$logoBaseUrl = assetUrl($logoRel);
-$logoVer = file_exists($logoDiskPath) ? filemtime($logoDiskPath) : time();
-$logoSep = (strpos($logoBaseUrl, '?') !== false) ? '&' : '?';
-$logoUrl = $logoBaseUrl . $logoSep . 'v=' . $logoVer;
+$logoRel = 'assets/uploads/logos/ict-inventory-logo.png';
+$logoUrl = assetUrl($logoRel);
 
 // ປະມວນຜົນຟອມເຂົ້າສູ່ລະບົບ
 $error = null;
