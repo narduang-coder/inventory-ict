@@ -18,7 +18,14 @@ $school = $stmt->fetch();
 
 // ໃຊ້ໂລໂກ້ໃໝ່ສຳລັບທັງ Favicon ແລະ ໂລໂກ້ໃນກ່ອງ Login (ໃຊ້ໄດ້ທັງ Localhost ແລະ Server)
 $logoRel = 'assets/uploads/logos/ict-inventory-logo.png';
-$logoUrl = assetUrl($logoRel);
+$logoDiskPath = __DIR__ . '/' . $logoRel;
+
+if (is_file($logoDiskPath)) {
+    $ver = filemtime($logoDiskPath);
+    $logoUrl = assetUrl($logoRel) . '?v=' . $ver;
+} else {
+    $logoUrl = '';
+}
 
 // ປະມວນຜົນຟອມເຂົ້າສູ່ລະບົບ
 $error = null;
@@ -65,11 +72,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <link rel="stylesheet" href="assets/css/style.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Lao:wght@100..900&display=swap" rel="stylesheet">
-    <link rel="icon" type="image/png" sizes="32x32" href="<?php echo htmlspecialchars($logoUrl, ENT_QUOTES, 'UTF-8'); ?>">
-    <link rel="shortcut icon" href="<?php echo htmlspecialchars($logoUrl, ENT_QUOTES, 'UTF-8'); ?>">
-    <link rel="apple-touch-icon" sizes="180x180" href="<?php echo htmlspecialchars($logoUrl, ENT_QUOTES, 'UTF-8'); ?>">
+    <?php if ($logoUrl !== ''): ?>
+        <link rel="icon" type="image/png" sizes="32x32" href="<?php echo htmlspecialchars($logoUrl, ENT_QUOTES, 'UTF-8'); ?>">
+        <link rel="shortcut icon" href="<?php echo htmlspecialchars($logoUrl, ENT_QUOTES, 'UTF-8'); ?>">
+        <link rel="apple-touch-icon" sizes="180x180" href="<?php echo htmlspecialchars($logoUrl, ENT_QUOTES, 'UTF-8'); ?>">
+    <?php endif; ?>
     <style>
-        * {
+        *, *::before, *::after {
             box-sizing: border-box;
         }
         body {
@@ -500,7 +509,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <div class="login-page">
         <header class="brand-hero">
             <div class="brand-logo">
-                <img src="<?php echo htmlspecialchars($logoUrl, ENT_QUOTES, 'UTF-8'); ?>" alt="ICT Inventory Logo">
+                <?php if ($logoUrl !== ''): ?>
+                    <img src="<?php echo htmlspecialchars($logoUrl, ENT_QUOTES, 'UTF-8'); ?>" alt="ICT Inventory Logo">
+                <?php else: ?>
+                    <i class="fas fa-server text-white text-5xl" aria-hidden="true"></i>
+                <?php endif; ?>
             </div>
             <div class="brand-copy">
                 <h1><?php echo $school ? htmlspecialchars($school['school_name']) : 'ຝ່າຍເຕັກໂນໂລຊີ ການສື່ສານ ຂໍ້ມູນຂ່າວສານ'; ?></h1>
