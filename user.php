@@ -43,11 +43,11 @@ $school = $stmt->fetch();
     <!-- SweetAlert2 -->
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
     <style>
-        body { font-family: 'Noto Sans Lao', sans-serif; background: #f8fafc; color: #334155; }
+        body { font-family: 'Noto Sans Lao', sans-serif; background: #f3f8ff; color: #334155; }
         
-        /* ປ່ຽນ Sidebar ເປັນ gradient ສີຟ້າ EDL Sky */
+        /* Match the inventory login page's blue brand palette. */
         .sidebar {
-            background: linear-gradient(180deg, #002B66 0%, #004B99 60%, #0284c7 100%);
+            background: linear-gradient(180deg, #063b91 0%, #0756b5 58%, #06439f 100%);
             min-height: 100vh;
             width: 260px;
             position: fixed;
@@ -68,9 +68,9 @@ $school = $stmt->fetch();
             font-weight: 500;
         }
         .sidebar-item:hover { background: rgba(255, 255, 255, 0.12); color: #ffffff; }
-        .sidebar-item.active { background: rgba(255, 255, 255, 0.18); color: #ffffff; border-left-color: #f59e0b; font-weight: 600; }
-        .sidebar-item.active i { color: #fbbf24; }
-        .sidebar-item i { width: 24px; margin-right: 12px; font-size: 1.1rem; color: #7dd3fc; }
+        .sidebar-item.active { background: rgba(255, 255, 255, 0.18); color: #ffffff; border-left-color: #39a7ff; font-weight: 600; }
+        .sidebar-item.active i { color: #a7d8ff; }
+        .sidebar-item i { width: 24px; margin-right: 12px; font-size: 1.1rem; color: #9bcfff; }
         .main-content { margin-left: 260px; padding: 28px; min-height: 100vh; transition: margin 0.3s; }
         
         .card {
@@ -86,27 +86,27 @@ $school = $stmt->fetch();
         .form-input {
             width: 100%;
             padding: 10px 14px;
-            border: 1px solid #e2e8f0;
+            border: 1px solid #cfdaee;
             border-radius: 10px;
             outline: none;
             transition: all 0.2s;
-            background-color: #f8fafc;
+            background-color: #f8fbff;
             font-size: 0.95rem;
         }
         .form-input:focus {
-            border-color: #0284c7;
+            border-color: #0876eb;
             background-color: #ffffff;
-            box-shadow: 0 0 0 4px rgba(2, 132, 199, 0.1);
+            box-shadow: 0 0 0 4px rgba(8, 118, 235, 0.12);
         }
 
         .btn-primary {
-            background: linear-gradient(135deg, #002B66 0%, #0284c7 100%);
+            background: linear-gradient(110deg, #0876eb 0%, #0754c2 55%, #06439f 100%);
             color: white;
             padding: 11px 24px;
             border-radius: 12px;
             font-weight: 600;
             transition: all 0.2s ease;
-            box-shadow: 0 4px 12px rgba(2, 132, 199, 0.25);
+            box-shadow: 0 4px 12px rgba(8, 118, 235, 0.25);
             display: inline-flex;
             align-items: center;
             justify-content: center;
@@ -114,8 +114,8 @@ $school = $stmt->fetch();
         }
         .btn-primary:hover {
             transform: translateY(-1px);
-            box-shadow: 0 6px 20px rgba(2, 132, 199, 0.35);
-            background: linear-gradient(135deg, #001d45 0%, #0369a1 100%);
+            box-shadow: 0 6px 20px rgba(8, 118, 235, 0.35);
+            background: linear-gradient(110deg, #0754c2 0%, #06439f 100%);
         }
 
         @media (max-width: 768px) {

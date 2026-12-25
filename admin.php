@@ -412,10 +412,10 @@ if ($page === 'issuance' && isset($_GET['asset_history_pdf'])) {
     <style>
         body {
             font-family: 'Noto Sans Lao', sans-serif;
-            background: #f0f4f5;
+            background: #f3f8ff;
         }
         .sidebar {
-            background: #283593;
+            background: linear-gradient(180deg, #063b91 0%, #0756b5 58%, #06439f 100%);
             height: 100vh;
             max-height: 100vh;
             width: 260px;
@@ -459,17 +459,17 @@ if ($page === 'issuance' && isset($_GET['asset_history_pdf'])) {
         .sidebar-item.active {
             background: rgba(255, 255, 255, 0.18);
             color: #ffffff;
-            border-left-color: #f59e0b;
+            border-left-color: #39a7ff;
             font-weight: 600;
         }
         .sidebar-item.active i {
-            color: #fbbf24;
+            color: #a7d8ff;
         }
         .sidebar-item i {
             width: 24px;
             margin-right: 12px;
             font-size: 1.1rem;
-            color: #7dd3fc;
+            color: #9bcfff;
         }
         .main-content {
             margin-left: 260px;
@@ -492,7 +492,7 @@ if ($page === 'issuance' && isset($_GET['asset_history_pdf'])) {
             border-radius: 16px;
             padding: 20px;
             box-shadow: 0 2px 10px rgba(0,0,0,0.05);
-            border-left: 4px solid #0284c7;
+            border-left: 4px solid #0876eb;
             transition: all 0.3s;
         }
         .stat-card:hover {
@@ -509,7 +509,7 @@ if ($page === 'issuance' && isset($_GET['asset_history_pdf'])) {
             font-size: 24px;
         }
         .btn-primary {
-            background: linear-gradient(135deg, #002B66 0%, #0284c7 100%);
+            background: linear-gradient(110deg, #0876eb 0%, #0754c2 55%, #06439f 100%);
             color: white;
             padding: 10px 24px;
             border-radius: 12px;
@@ -520,21 +520,21 @@ if ($page === 'issuance' && isset($_GET['asset_history_pdf'])) {
         }
         .btn-primary:hover {
             transform: translateY(-2px);
-            box-shadow: 0 8px 25px rgba(2, 132, 199, 0.35);
+            box-shadow: 0 8px 25px rgba(8, 118, 235, 0.35);
         }
         .form-input {
             width: 100%;
             padding: 10px 14px;
-            border: 2px solid #101010;
+            border: 1.5px solid #cfdaee;
             border-radius: 10px;
             transition: all 0.3s;
             font-family: 'Noto Sans Lao', sans-serif;
             font-size: 15px;
         }
         .form-input:focus {
-            border-color: #0284c7;
+            border-color: #0876eb;
             outline: none;
-            box-shadow: 0 0 0 4px rgba(145, 223, 239, 0.92);
+            box-shadow: 0 0 0 4px rgba(8, 118, 235, 0.12);
         }
         @media (max-width: 768px) {
             .sidebar {

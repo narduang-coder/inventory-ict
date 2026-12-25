@@ -343,8 +343,8 @@ if(monthlyCtx && typeof Chart !== 'undefined') {
                 {
                     label: 'ອະນຸມັດແລ້ວ',
                     data: <?php echo json_encode(array_column($monthly_stats, 'approved')); ?>,
-                    borderColor: '#283593',
-                    backgroundColor: 'rgba(40, 53, 147, 0.1)',
+                    borderColor: '#063b91',
+                    backgroundColor: 'rgba(6, 59, 145, 0.1)',
                     fill: true,
                     tension: 0.35,
                     pointRadius: 3,

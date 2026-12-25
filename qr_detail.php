@@ -50,10 +50,11 @@ function qrDetailValue(array $item, string $key, string $fallback = '-'): string
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?php echo isset($item) ? htmlspecialchars(qrDetailValue($item, 'name')) : 'QR Detail'; ?></title>
     <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="assets/css/style.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Lao:wght@400;600;700;800&display=swap" rel="stylesheet">
     <style>
-        body { font-family: 'Noto Sans Lao', sans-serif; background: #eef2f7; }
+        body { font-family: 'Noto Sans Lao', sans-serif; background: #f3f8ff; }
     </style>
 </head>
 <body class="min-h-screen p-4 sm:p-8">
